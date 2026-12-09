@@ -67,7 +67,7 @@ enum Prefs {
             PrefKey.agentConfirm: true,
             PrefKey.webSearch: true,
             PrefKey.clickThrough: true,
-            PrefKey.updateRepo: "",
+            PrefKey.updateRepo: "Roi-Crafteur/intelligent-cursor",
             PrefKey.autoUpdate: true,
             PrefKey.humanize: false,
             PrefKey.autoSendSelection: true,

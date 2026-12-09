@@ -174,7 +174,7 @@ internal static class Prefs
     public static readonly string BuiltInRepo =
         typeof(Prefs).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
             .OfType<System.Reflection.AssemblyMetadataAttribute>()
-            .FirstOrDefault(a => a.Key == "UpdateRepo")?.Value?.Trim() ?? "";
+            .FirstOrDefault(a => a.Key == "UpdateRepo")?.Value?.Trim() is { Length: > 0 } r ? r : "Roi-Crafteur/intelligent-cursor";
     public static bool AutoUpdate => GetBool(PrefKey.AutoUpdate);
     /// Texte surligné au déclenchement → envoyé tout de suite à Claude.
     public static bool AutoSendSelection => GetBool(PrefKey.AutoSendSelection);
