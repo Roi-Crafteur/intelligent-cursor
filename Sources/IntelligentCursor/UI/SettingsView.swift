@@ -1001,6 +1001,7 @@ private struct ProviderModelSection: View {
     @State private var models: [String] = []
     @State private var status: String?
     @State private var loading = false
+    @State private var testing = false
 
     init(provider: Provider) {
         self.provider = provider
@@ -1027,6 +1028,9 @@ private struct ProviderModelSection: View {
                 }
                 Button(loading ? "Chargement…" : "Charger la liste", action: load)
                     .disabled(loading)
+                Button(testing ? "Test…" : "Tester", action: test)
+                    .disabled(testing)
+                    .help("Pose une mini-question au modèle pour vérifier qu'il marche et qu'il voit les images")
             }
             if let status {
                 Text(status)
@@ -1052,6 +1056,15 @@ private struct ProviderModelSection: View {
         }
     }
 
+    private func test() {
+        testing = true
+        status = "Test du modèle…"
+        Task { @MainActor in
+            status = await CompatClient.testModel(provider: provider, model: model)
+            testing = false
+        }
+    }
+
     private func load() {
         loading = true
         status = "Chargement des modèles…"
@@ -1061,7 +1074,7 @@ private struct ProviderModelSection: View {
                 let list = try await CompatClient.listModels(provider: provider, key: provider.key)
                 models = list
                 status = list.isEmpty ? "Le fournisseur n'a renvoyé aucun modèle."
-                    : "\(list.count) modèles : choisis-en un avec le bouton à côté du champ, de préférence un qui lit les images (vision)."
+                    : "\(list.count) modèles : choisis-en un avec le bouton à côté du champ, de préférence un qui lit les images (vision), puis clique sur Tester."
             } catch {
                 status = (error as? ProviderError)?.message ?? "Impossible de charger la liste : \(error.localizedDescription)"
             }

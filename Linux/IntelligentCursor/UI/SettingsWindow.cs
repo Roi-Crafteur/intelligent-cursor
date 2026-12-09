@@ -801,7 +801,7 @@ internal sealed class SettingsWindow : Window
         if (p.DefaultModel() is { Length: > 0 } suggestion) suggestions.Add(suggestion);
         var model = new AutoCompleteBox
         {
-            MinWidth = 300,
+            MinWidth = 240,
             Text = p.Model(),
             ItemsSource = suggestions,
             FilterMode = AutoCompleteFilterMode.ContainsOrdinal,
@@ -825,13 +825,27 @@ internal sealed class SettingsWindow : Window
                 model.Text = current;
                 status.Text = list.Count == 0
                     ? "Le fournisseur n'a renvoyé aucun modèle."
-                    : $"{list.Count} modèles : ouvre la liste et choisis-en un qui lit les images (vision) pour qu'il voie ton écran.";
+                    : $"{list.Count} modèles : ouvre la liste, choisis-en un qui lit les images (vision), puis clique sur Tester.";
                 if (list.Count > 0) { model.Focus(); model.IsDropDownOpen = true; }
             }
             catch (Exception e) { status.Text = e is ProviderException ? e.Message : $"Impossible de charger la liste : {e.Message}"; }
             finally { load.IsEnabled = true; }
         });
-        var modelRow = Form.Row(AppTheme.Text("Modèle", 13), AppTheme.Row(8, model, load));
+        Button? test = null;
+        test = Form.Button("Tester", async () =>
+        {
+            test!.IsEnabled = false;
+            status.IsVisible = true;
+            status.Text = "Test du modèle…";
+            try
+            {
+                var (_, message) = await CompatClient.TestModel(p, model.Text ?? "");
+                status.Text = message;
+            }
+            catch (Exception e) { status.Text = $"Test impossible : {e.Message}"; }
+            finally { test.IsEnabled = true; }
+        });
+        var modelRow = Form.Row(AppTheme.Text("Modèle", 13), AppTheme.Row(8, model, load, test));
 
         string footer = p switch
         {

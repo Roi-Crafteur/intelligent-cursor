@@ -208,6 +208,29 @@ internal static class ScreenCapturer
         return data.ToArray();
     }
 
+    /// Réencode une image pour qu'elle tienne en `maxBytes` (réduit la taille puis la qualité).
+    public static byte[]? Shrink(byte[] image, int maxBytes)
+    {
+        try
+        {
+            using var src = SKBitmap.Decode(image);
+            if (src == null) return null;
+            int side = Math.Max(src.Width, src.Height);
+            // Même taille d'abord (les coordonnées que renvoie le modèle restent justes), en baissant la qualité.
+            for (double s = 1; s * side >= 320; s *= 0.8)
+                foreach (var quality in new[] { 70, 55, 40 })
+                {
+                    int w = Math.Max(1, (int)(src.Width * s)), h = Math.Max(1, (int)(src.Height * s));
+                    using var bmp = src.Resize(new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Opaque), SKFilterQuality.High);
+                    if (bmp == null) return null;
+                    var jpeg = EncodeJpeg(bmp, quality);
+                    if (jpeg.Length <= maxBytes) return jpeg;
+                }
+            return null;
+        }
+        catch { return null; }
+    }
+
     /// Miniature JPEG (historique).
     public static byte[]? Thumbnail(byte[] jpeg, int maxPixel = 960)
     {

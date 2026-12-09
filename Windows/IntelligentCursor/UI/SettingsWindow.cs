@@ -765,7 +765,7 @@ internal sealed class SettingsWindow : Window
         var urlRow = Form.Row(Theme.Text("Adresse", 13), p.EditableUrl() ? Form.Placeholder(url, "https://…/v1") : url);
 
         // Modèle : saisie libre, ou choisi dans la liste du fournisseur.
-        var model = new ComboBox { IsEditable = true, MinWidth = 300, IsTextSearchEnabled = false };
+        var model = new ComboBox { IsEditable = true, MinWidth = 240, IsTextSearchEnabled = false };
         SmoothScrollViewer.PassWheelToParent(model);
         if (p.DefaultModel() is { Length: > 0 } suggestion) model.Items.Add(suggestion);
         model.Text = p.Model();
@@ -789,13 +789,27 @@ internal sealed class SettingsWindow : Window
                 model.Text = current;
                 status.Text = list.Count == 0
                     ? "Le fournisseur n'a renvoyé aucun modèle."
-                    : $"{list.Count} modèles : ouvre la liste et choisis-en un qui lit les images (vision) pour qu'il voie ton écran.";
+                    : $"{list.Count} modèles : ouvre la liste, choisis-en un qui lit les images (vision), puis clique sur Tester.";
                 if (list.Count > 0) model.IsDropDownOpen = true;
             }
             catch (Exception e) { status.Text = e is ProviderException ? e.Message : $"Impossible de charger la liste : {e.Message}"; }
             finally { load.IsEnabled = true; }
         });
-        var modelRow = Form.Row(Theme.Text("Modèle", 13), Theme.Row(8, model, load));
+        Button? test = null;
+        test = Form.Button("Tester", async () =>
+        {
+            test!.IsEnabled = false;
+            status.Visibility = Visibility.Visible;
+            status.Text = "Test du modèle…";
+            try
+            {
+                var (_, message) = await CompatClient.TestModel(p, model.Text);
+                status.Text = message;
+            }
+            catch (Exception e) { status.Text = $"Test impossible : {e.Message}"; }
+            finally { test.IsEnabled = true; }
+        });
+        var modelRow = Form.Row(Theme.Text("Modèle", 13), Theme.Row(8, model, load, test));
 
         string footer = p switch
         {

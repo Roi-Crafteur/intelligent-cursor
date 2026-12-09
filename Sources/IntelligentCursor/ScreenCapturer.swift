@@ -128,6 +128,25 @@ enum ScreenCapturer {
         return ctx.makeImage()
     }
 
+    /// Réencode une image pour qu'elle tienne en `maxBytes` : même taille d'abord (les coordonnées que renvoie
+    /// le modèle restent justes) en baissant la qualité, puis plus petite.
+    static func shrink(_ data: Data, maxBytes: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        let side = Double(max(image.width, image.height))
+        var scale = 1.0
+        while scale * side >= 320 {
+            let size = CGSize(width: max(1, Int(Double(image.width) * scale)), height: max(1, Int(Double(image.height) * scale)))
+            if let scaled = resize(image, to: size) {
+                for quality in [0.7, 0.55, 0.4] {
+                    if let jpeg = encodeJPEG(scaled, quality: quality), jpeg.count <= maxBytes { return jpeg }
+                }
+            }
+            scale *= 0.8
+        }
+        return nil
+    }
+
     private static func encodeJPEG(_ image: CGImage, quality: CGFloat) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
