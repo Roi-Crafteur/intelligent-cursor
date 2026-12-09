@@ -74,6 +74,7 @@ internal sealed class ClaudeClient
         Action<string> onText, Action<JsonObject>? onBlockStart = null,
         string? container = null, JsonObject? thread = null, string? speed = null)
     {
+        await RateLimiter.AcquireAsync(ct);
         // Fil de messages : une requête « continue » n'envoie que les nouveaux messages, sans system ni tools.
         bool continuing = thread?["type"]?.GetValue<string>() == "continue";
         var body = new JsonObject

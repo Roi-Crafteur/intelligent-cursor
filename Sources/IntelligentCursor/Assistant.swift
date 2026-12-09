@@ -24,6 +24,8 @@ final class Assistant {
     private var lastExchange = Date.distantPast
     private static let followUpWindow: TimeInterval = 180
     private static let maxTurns = 6
+    /// Conversation en cours : relie ses échanges dans l'historique (pour la reprendre plus tard).
+    private var conversationID = UUID()
 
     private var rawAnswer = ""
     private var selectionTask: Task<String?, Never>?
@@ -59,6 +61,11 @@ final class Assistant {
             pauseAgent: { [weak self] in self?.pauseOrResumeAgent() },
             stopAgent: { [weak self] in self?.stopAgent() }
         ))
+        // Limite d'appels atteinte : la bulle affiche l'attente.
+        RateLimiter.onWait = { [weak self] s in
+            guard let self, self.state.phase == .thinking || self.state.isStreaming || self.state.agentRunning else { return }
+            self.state.activity = s.map { "Limite d'appels atteinte · reprise dans \($0) s…" }
+        }
         speech.onPartial = { [weak self] t in self?.state.transcript = t }
         speech.onLevel = { [weak self] l in self?.state.push(level: l) }
     }
@@ -308,10 +315,82 @@ final class Assistant {
         overlay.hide()
     }
 
+    /// « /bg tâche » : l'agent travaille en arrière-plan, sans écran ni souris ; la bulle se ferme tout de suite.
+    private func startBackground(_ task: String) {
+        guard !task.isEmpty else {
+            state.typed = "/bg "
+            show(error: "Écris la tâche après /bg, par exemple : /bg convertis les PNG du Bureau en JPEG.")
+            return
+        }
+        guard let apiKey = Prefs.apiKey else {
+            show(error: "Les tâches en arrière-plan fonctionnent avec Claude : ajoute une clé Anthropic dans Réglages › Intelligence.")
+            return
+        }
+        stopCapturing()
+        captureTasks.forEach { $0.cancel() }
+        captureTasks.removeAll()
+        let attached = state.takeAttachments()
+        // Juste après des questions : la tâche en reçoit le fil.
+        var preface: [[String: Any]] = []
+        let earlier = HistoryStore.shared.entries.filter { $0.conversation == conversationID }
+        if hasConversation, !earlier.isEmpty {
+            preface = [["type": "text", "text": "The conversation so far with the user (for context; the task below is what to do now):\n<conversation>\n"
+                        + PastConversations.transcript(earlier.reversed()) + "\n</conversation>"]]
+        } else {
+            conversationID = UUID()
+        }
+        let conversation = conversationID
+        let modelName = Prefs.agentModel.shortName
+        dismiss()
+        let n = BackgroundAgent.shared.count + 1
+        Toast.show("En arrière-plan\(n > 1 ? " (\(n) tâches)" : "") : \(task.count > 60 ? String(task.prefix(60)) + "…" : task)",
+                   symbol: "moon.zzz", duration: 2.5)
+        Task {
+            let parts = Attachments.claudeBlocks(await readAttachments(attached))
+            BackgroundAgent.shared.start(task: task, preface: preface + parts, apiKey: apiKey) { summary, ok, actions in
+                if !Prefs.privateMode {
+                    HistoryStore.shared.add(HistoryEntry(kind: .agent, question: "/bg " + task, answer: summary,
+                                                         model: modelName + " · arrière-plan", captures: actions,
+                                                         conversation: conversation), screenshot: nil)
+                }
+                let short = summary.count > 160 ? String(summary.prefix(160)) + "…" : summary
+                Toast.show((ok ? "Tâche terminée · " : "") + short,
+                           symbol: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", duration: 7)
+            }
+        }
+    }
+
+    /// Reprend une conversation de l'historique : ses derniers échanges redeviennent le contexte,
+    /// et la barre s'ouvre pour la suite.
+    func resumeConversation(_ entry: HistoryEntry) {
+        guard !state.agentRunning, PastConversations.isRecent(entry) else { return }
+        let id = entry.conversation ?? UUID()
+        if entry.conversation == nil { HistoryStore.shared.link(entry.id, to: id) }
+        // Texte seulement (pas les captures d'alors), et de quoi poser encore quelques questions.
+        let items = PastConversations.exchanges(of: entry).filter(PastConversations.isRecent).suffix(Self.maxTurns - 2)
+        history.removeAll()
+        compatHistory.removeAll()
+        for e in items {
+            let q = (e.kind == .agent ? "(Agent task) " : "") + e.question
+            let a = e.answer.isEmpty ? "(no answer)" : e.answer
+            history.append(["role": "user", "content": [["type": "text", "text": q]]])
+            history.append(["role": "assistant", "content": [["type": "text", "text": a]]])
+            compatHistory.append(["role": "user", "content": q])
+            compatHistory.append(["role": "assistant", "content": a])
+        }
+        container = nil
+        conversationID = id
+        lastExchange = Date()
+        agentRunner = nil
+        log.notice("Conversation reprise (\(items.count, privacy: .public) échanges)")
+        openTypingBar()
+    }
+
     func newConversation() {
         history.removeAll()
         compatHistory.removeAll()
         container = nil
+        conversationID = UUID()
         lastExchange = .distantPast
         state.followUp = false
         dismiss()
@@ -368,6 +447,7 @@ final class Assistant {
     // MARK: - Question → Claude
 
     private func ask(_ question: String, display: String? = nil, forceQuestion: Bool = false) {
+        if !forceQuestion, let task = BackgroundAgent.command(question) { startBackground(task); return }
         if state.agentArmed && !forceQuestion { runAgent(question, resume: state.agentCanResume && agentRunner != nil); return }
         let provider = Provider.current
         let providerKey = provider.key
@@ -413,7 +493,7 @@ final class Assistant {
                 await askCompatible(provider: provider, key: providerKey, question: question, frames: frames, parts: parts)
                 return
             }
-            if !hasConversation { history.removeAll(); container = nil }
+            if !hasConversation { history.removeAll(); container = nil; conversationID = UUID() }
             let userMessage: [String: Any] = ["role": "user", "content": Attachments.claudeBlocks(parts) + content(for: question, frames: frames)]
             // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
             var turn: [[String: Any]] = [userMessage]
@@ -428,7 +508,7 @@ final class Assistant {
                     pendingSeparator = true
                     result = try await client.stream(
                         apiKey: apiKey, model: model, effort: Prefs.effort, system: system,
-                        messages: history + turn, tools: web ? WebTools.definitions : nil, container: container,
+                        messages: history + turn, tools: Self.questionTools(web: web), container: container,
                         onBlockStart: { [weak self] b in self?.blockStarted(b) }
                     ) { [weak self] delta in
                         self?.receive(delta)
@@ -469,6 +549,12 @@ final class Assistant {
         }
     }
 
+    /// Outils des questions : web (si activé) et conversations passées (si autorisées).
+    private static func questionTools(web: Bool) -> [[String: Any]]? {
+        let tools = (web ? WebTools.definitions : []) + (PastConversations.enabled ? [PastConversations.definition] : [])
+        return tools.isEmpty ? nil : tools
+    }
+
     private func runTools(_ content: [[String: Any]]) async -> [[String: Any]] {
         var results: [[String: Any]] = []
         for use in content where use["type"] as? String == "tool_use" {
@@ -476,19 +562,22 @@ final class Assistant {
             let (text, isError): (String, Bool)
             if use["_invalid"] as? Bool == true {
                 (text, isError) = ("Error: the tool input was not valid JSON.", true)
+            } else if use["name"] as? String == PastConversations.toolName {
+                (text, isError) = (PastConversations.run(use["input"] as? [String: Any] ?? [:], excluding: conversationID), false)
             } else if use["name"] as? String == "free_api" {
                 (text, isError) = await WebTools.runFreeAPI(use["input"] as? [String: Any] ?? [:])
             } else {
                 (text, isError) = ("Error: unknown tool.", true)
             }
-            log.notice("Outil free_api → \(isError ? "erreur" : "ok", privacy: .public)")
+            log.notice("Outil \(use["name"] as? String ?? "?", privacy: .public) → \(isError ? "erreur" : "ok", privacy: .public)")
             results.append(["type": "tool_result", "tool_use_id": id, "content": text, "is_error": isError])
         }
         return results
     }
 
     private func blockStarted(_ block: [String: Any]) {
-        if let a = WebTools.activity(for: block) {
+        let past = block["type"] as? String == "tool_use" && block["name"] as? String == PastConversations.toolName
+        if let a = past ? PastConversations.activity : WebTools.activity(for: block) {
             state.activity = a
             if state.phase == .answering && state.answer.isEmpty && state.finalAnswer == nil { state.phase = .thinking }
         } else if block["type"] as? String == "text" {
@@ -535,11 +624,16 @@ final class Assistant {
             show(error: "Choisis un modèle \(provider.shortName) dans Réglages › Intelligence.")
             return
         }
-        if !hasConversation { compatHistory.removeAll() }
+        if !hasConversation { compatHistory.removeAll(); conversationID = UUID() }
         // Pas de recherche web ici : elle passe par les outils serveur d'Anthropic.
         let system = Self.systemPrompt(custom: Prefs.customInstructions, web: false, humanize: state.humanize)
         let attached = Attachments.compatParts(parts)
-        let text = (attached.text.isEmpty ? "" : attached.text + "\n\n") + context(for: question, frames: frames)
+        var text = (attached.text.isEmpty ? "" : attached.text + "\n\n") + context(for: question, frames: frames)
+        // Pas d'outils ici : si la question parle d'une conversation passée, on la joint directement.
+        let stored = text
+        if PastConversations.enabled && PastConversations.mentionsPast(question) {
+            text = "<past_conversations>\n\(PastConversations.digest(query: "", excluding: conversationID, maxChars: 12_000))\n</past_conversations>\n\n" + text
+        }
         let pictures = attached.images + frames.map { (mime: "image/jpeg", data: $0.jpeg) }
         var images: [[String: Any]] = pictures.map { p in
             let url = "data:\(p.mime);base64,\(p.data.base64EncodedString())"
@@ -582,7 +676,7 @@ final class Assistant {
             record(.question, captures: state.frameCount, screenshot: lastFrame?.jpeg)
             guard !state.privateMode else { return }
             // Historique sans images : les tours suivants envoient leur propre capture.
-            compatHistory.append(["role": "user", "content": text])
+            compatHistory.append(["role": "user", "content": stored])
             compatHistory.append(["role": "assistant", "content": result.text])
             lastExchange = Date()
         } catch is CancellationError {
@@ -652,7 +746,8 @@ final class Assistant {
         guard !state.privateMode, !state.question.isEmpty else { return }
         let answer = [state.finalAnswer, state.answer].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         HistoryStore.shared.add(HistoryEntry(kind: kind, question: state.question, answer: answer,
-                                             model: state.modelName, captures: captures), screenshot: screenshot)
+                                             model: state.modelName, captures: captures, conversation: conversationID),
+                                screenshot: screenshot)
     }
 
     /// Mode discret : la réponse s'efface seule après quelques secondes (sauf si la souris est dessus).
@@ -817,6 +912,17 @@ final class Assistant {
         captureTasks.removeAll()
         let attached = state.takeAttachments()
         let target = self.target ?? ScreenTarget.underMouse()
+        // Nouvelle tâche juste après des questions (ou une conversation reprise) : l'agent en reçoit le fil.
+        var preface: [[String: Any]] = []
+        if !resume {
+            let earlier = HistoryStore.shared.entries.filter { $0.conversation == conversationID }
+            if hasConversation, !earlier.isEmpty {
+                preface = [["type": "text", "text": "The conversation so far with the user (for context; the task below is what to do now):\n<conversation>\n"
+                            + PastConversations.transcript(earlier.reversed()) + "\n</conversation>"]]
+            } else {
+                conversationID = UUID()
+            }
+        }
         streamTask = Task {
             var frames: [CapturedFrame] = []
             for t in tasks { if let f = await t.value { frames.append(f) } }
@@ -833,7 +939,7 @@ final class Assistant {
                 }
                 runner = AgentRunner(target: target, firstFrame: first, confirmEachAction: Prefs.agentConfirm)
             }
-            let parts = Attachments.claudeBlocks(await readAttachments(attached))
+            let parts = preface + Attachments.claudeBlocks(await readAttachments(attached))
             guard !Task.isCancelled else { return }
             state.agentAuto = !Prefs.agentConfirm
             agentRunner = runner

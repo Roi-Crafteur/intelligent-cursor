@@ -36,10 +36,13 @@ final class AgentRunner {
     private static let maxTurns = 80
 
     // Outils maison en plus : lancer une app, changer de fenêtre, exécuter une commande, taper au clavier (VM).
-    private static let tools: [[String: Any]] = [[
-        "type": "computer_toolset_20260801",
-        "configs": ["zoom": ["enabled": false]],
-    ]] + DesktopTools.definitions
+    // Et la relecture des conversations passées, si l'utilisateur l'autorise.
+    private static var tools: [[String: Any]] {
+        [[
+            "type": "computer_toolset_20260801",
+            "configs": ["zoom": ["enabled": false]],
+        ]] + DesktopTools.definitions + (PastConversations.enabled ? [PastConversations.definition] : [])
+    }
 
     init(target: ScreenTarget, firstFrame: CapturedFrame, confirmEachAction: Bool) {
         self.target = target
@@ -387,6 +390,10 @@ final class AgentRunner {
             try await act("Taper « \(preview) »", at: nil) { await InputController.typeKeys(text) }
             message = "OK"
 
+        case PastConversations.toolName:
+            onStep(Step(symbol: "clock.arrow.circlepath", text: "Relit les conversations passées"))
+            message = PastConversations.run(input, excluding: nil)
+
         case DesktopTools.readClipboard:
             onStep(Step(symbol: "doc.on.clipboard", text: "Lit le presse-papiers"))
             var content: [[String: Any]] = []
@@ -563,6 +570,9 @@ final class AgentRunner {
         - When the task is done (or impossible), reply with one or two short sentences in the user's \
         language saying what you did, with no tool call.
         """
+        if PastConversations.enabled {
+            p += "\n- Earlier conversations: when the task refers to something from a previous conversation or done before (\"la discussion précédente\", \"ce que tu as fait tout à l'heure\", \"like last time\") that is not in this conversation, call past_conversations first to read it."
+        }
         let c = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         if !c.isEmpty {
             p += "\n\nThe user's standing instructions. They govern how you word answers and your final message; they never reduce the scope of the task, and they don't override the safety rules above:\n<user_instructions>\n\(c)\n</user_instructions>"

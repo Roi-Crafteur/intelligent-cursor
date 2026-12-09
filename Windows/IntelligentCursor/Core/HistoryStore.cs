@@ -15,6 +15,8 @@ internal sealed class HistoryEntry
     public int Captures { get; set; }
     /// Nom du fichier miniature.
     public string? Thumbnail { get; set; }
+    /// Conversation à laquelle appartient l'échange (null pour les anciennes entrées : échange isolé).
+    public Guid? Conversation { get; set; }
 }
 
 /// Historique local : %LOCALAPPDATA%\IntelligentCursor\History (jamais envoyé ailleurs).
@@ -52,6 +54,15 @@ internal sealed class HistoryStore
             RemoveFiles(Entries[^1]);
             Entries.RemoveAt(Entries.Count - 1);
         }
+        Save();
+    }
+
+    /// Rattache une entrée (ancienne, sans conversation) à une conversation reprise.
+    public void Link(Guid id, Guid conversation)
+    {
+        var e = Entries.Find(x => x.Id == id);
+        if (e == null || e.Conversation != null) return;
+        e.Conversation = conversation;
         Save();
     }
 

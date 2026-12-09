@@ -38,6 +38,7 @@ internal class SmoothBorder : Border
     /// Ombre portée (0 = aucune). Valeurs comme l'ancienne DropShadowEffect.
     public void SetShadow(double opacity, double blur = 26, double depth = 6)
     {
+        if (shadowOpacity == opacity && shadowBlur == blur && shadowDepth == depth) return;
         shadowOpacity = opacity;
         shadowBlur = blur;
         shadowDepth = depth;

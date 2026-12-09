@@ -2,6 +2,8 @@ import SwiftUI
 
 struct HistoryView: View {
     @ObservedObject var store = HistoryStore.shared
+    /// Reprend la conversation d'une entrée dans la bulle.
+    var onResume: (HistoryEntry) -> Void = { _ in }
     @State private var selection: HistoryEntry.ID?
     @State private var search = ""
     @State private var confirmClear = false
@@ -22,6 +24,8 @@ struct HistoryView: View {
                         ForEach(items) { e in
                             HistoryRow(entry: e).tag(e.id)
                                 .contextMenu {
+                                    Button("Reprendre la conversation") { onResume(e) }
+                                        .disabled(!PastConversations.isRecent(e))
                                     Button("Copier la réponse") { copy(e.answer) }
                                     Button("Supprimer", role: .destructive) { store.delete(e.id) }
                                 }
@@ -39,7 +43,7 @@ struct HistoryView: View {
             }
         } detail: {
             if let id = selection, let e = store.entries.first(where: { $0.id == id }) {
-                HistoryDetail(entry: e, image: store.thumbnailImage(for: e)) {
+                HistoryDetail(entry: e, image: store.thumbnailImage(for: e), onResume: { onResume(e) }) {
                     store.delete(e.id)
                     selection = nil
                 }
@@ -107,6 +111,7 @@ private struct HistoryRow: View {
 private struct HistoryDetail: View {
     var entry: HistoryEntry
     var image: NSImage?
+    var onResume: () -> Void
     var onDelete: () -> Void
     @State private var copied = false
 
@@ -127,6 +132,14 @@ private struct HistoryDetail: View {
                 }
                 MarkdownText(text: entry.answer)
                 HStack {
+                    Button(action: onResume) {
+                        Label("Reprendre la conversation", systemImage: "arrow.uturn.forward")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!resumable)
+                    .help(resumable
+                          ? "Rouvre la bulle avec cette conversation\(exchanges > 1 ? " (\(exchanges) échanges)" : "") : tu continues là où tu t'étais arrêté."
+                          : resumeUnavailable)
                     Button(copied ? "Copié" : "Copier la réponse") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(entry.answer, forType: .string)
@@ -143,10 +156,21 @@ private struct HistoryDetail: View {
         .onChange(of: entry.id) { _, _ in copied = false }
     }
 
+    private var resumable: Bool { PastConversations.isRecent(entry) && !Prefs.privateMode }
+    private var exchanges: Int { PastConversations.exchanges(of: entry).count }
+
+    private var resumeUnavailable: String {
+        if Prefs.privateMode { return "Indisponible en mode privé." }
+        let d = Prefs.historyContextDays
+        return d == 0 ? "La reprise des conversations est désactivée (Réglages › Général)."
+            : "Conversation de plus de \(d) jour\(d > 1 ? "s" : "") : augmente la durée dans Réglages › Général."
+    }
+
     private var meta: String {
         var parts = [entry.date.formatted(date: .long, time: .shortened), entry.model]
         if entry.kind == .agent { parts.append("Mode Agent") }
         if entry.captures > 0 { parts.append("\(entry.captures) capture\(entry.captures > 1 ? "s" : "")") }
+        if exchanges > 1 { parts.append("conversation de \(exchanges) échanges") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

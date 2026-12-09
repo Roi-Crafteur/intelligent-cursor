@@ -42,6 +42,8 @@ internal sealed class App : Application
     private WinForms.NotifyIcon? tray;
     private SettingsWindow? settings;
     private HistoryWindow? history;
+    private bool balloonOpensHistory;
+    private WinForms.ToolStripMenuItem backgroundItem = null!;
     private WinForms.ToolStripMenuItem statusLine = null!, discreetItem = null!, privateItem = null!, humanizeItem = null!,
         agentItem = null!, agentAutoItem = null!;
 
@@ -75,6 +77,11 @@ internal sealed class App : Application
         hotkeys = new HotkeyMonitor();
         assistant = new Assistant(state);
         assistant.OpenSettings = () => ShowSettings(intelligence: !ProviderInfo.HasCredentials);
+        assistant.Notify = (title, text) =>
+        {
+            balloonOpensHistory = true;
+            tray?.ShowBalloonTip(8000, title, text, WinForms.ToolTipIcon.None);
+        };
 
         hotkeys.OnHoldStart = assistant.HoldStarted;
         hotkeys.OnHoldEnd = assistant.HoldEnded;
@@ -158,6 +165,8 @@ internal sealed class App : Application
         menu.Items.Add(Item("Poser une question écrite", AskTyped));
         menu.Items.Add(Item("Nouvelle conversation", () => assistant.NewConversation()));
         menu.Items.Add(Item("Historique…", OpenHistory));
+        backgroundItem = Item("Arrêter les tâches en arrière-plan", () => BackgroundAgent.Shared.StopAll());
+        menu.Items.Add(backgroundItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
         discreetItem = Item("Mode discret", ToggleDiscreet);
         privateItem = Item("Mode privé", TogglePrivate);
@@ -184,7 +193,8 @@ internal sealed class App : Application
             if (e.Button != WinForms.MouseButtons.Left) return;
             typeof(WinForms.NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(tray, null);
         };
-        tray.BalloonTipClicked += (_, _) => ShowSettings();
+        // La bulle « prêt » mène aux réglages ; celle d'une tâche en arrière-plan, à l'Historique.
+        tray.BalloonTipClicked += (_, _) => { if (balloonOpensHistory) OpenHistory(); else ShowSettings(); };
     }
 
     private WinForms.ToolStripMenuItem Item(string title, Action action)
@@ -202,6 +212,9 @@ internal sealed class App : Application
         humanizeItem.Checked = Prefs.Humanize;
         agentItem.Checked = Prefs.AgentMode;
         agentAutoItem.Checked = !Prefs.AgentConfirm;
+        int bg = BackgroundAgent.Shared.Count;
+        backgroundItem.Visible = bg > 0;
+        backgroundItem.Text = $"Arrêter {(bg > 1 ? $"les {bg} tâches" : "la tâche")} en arrière-plan";
         var keys = KeyConfig.Shared.Trigger.Label;
         statusLine.Text = hotkeys.IsRunning ? $"✓  Raccourci actif : {keys}" : "⚠  Raccourci inactif : ouvrir les réglages…";
         statusLine.Enabled = !hotkeys.IsRunning;
@@ -263,10 +276,19 @@ internal sealed class App : Application
     {
         if (history == null)
         {
-            history = new HistoryWindow();
+            history = new HistoryWindow(ResumeConversation);
             history.Closed += (_, _) => history = null;
         }
         Bring(history);
+    }
+
+    /// « Reprendre la conversation » depuis l'Historique : la fenêtre se ferme (le clavier revient à l'app
+    /// d'avant, la capture montre ce qu'il y a dessous), puis la bulle s'ouvre au curseur.
+    private async void ResumeConversation(HistoryEntry entry)
+    {
+        history?.Close();
+        await Task.Delay(250);
+        assistant.ResumeConversation(entry);
     }
 
     private void ShowSettings(bool intelligence = false)

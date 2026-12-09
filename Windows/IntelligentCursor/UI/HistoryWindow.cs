@@ -13,10 +13,13 @@ internal sealed class HistoryWindow : Window
     private readonly TextBox search = new() { Margin = new Thickness(0, 0, 0, 10) };
     private readonly ListBox list = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
     private readonly ContentControl detail = new();
+    private readonly Action<HistoryEntry> resume;
     private Guid? selected;
 
-    public HistoryWindow()
+    /// `resume` : reprend la conversation d'une entrée dans la bulle.
+    public HistoryWindow(Action<HistoryEntry> resume)
     {
+        this.resume = resume;
         Title = "Historique";
         Width = 900;
         Height = 600;
@@ -105,6 +108,9 @@ internal sealed class HistoryWindow : Window
     private ContextMenu ItemMenu(HistoryEntry e)
     {
         var m = new ContextMenu();
+        var again = new MenuItem { Header = "Reprendre la conversation", IsEnabled = CanResume(e) };
+        again.Click += (_, _) => resume(e);
+        m.Items.Add(again);
         var copy = new MenuItem { Header = "Copier la réponse" };
         copy.Click += (_, _) => ClipboardHelper.SetText(e.Answer);
         var del = new MenuItem { Header = "Supprimer" };
@@ -112,6 +118,16 @@ internal sealed class HistoryWindow : Window
         m.Items.Add(copy);
         m.Items.Add(del);
         return m;
+    }
+
+    private static bool CanResume(HistoryEntry e) => PastConversations.IsRecent(e) && !Prefs.PrivateMode;
+
+    private static string ResumeUnavailable()
+    {
+        if (Prefs.PrivateMode) return "Indisponible en mode privé.";
+        int d = Prefs.HistoryContextDays;
+        return d == 0 ? "La reprise des conversations est désactivée (Réglages › Général)."
+            : $"Conversation de plus de {d} jour{(d > 1 ? "s" : "")} : augmente la durée dans Réglages › Général.";
     }
 
     private void ShowDetail()
@@ -168,6 +184,8 @@ internal sealed class HistoryWindow : Window
         var meta = new List<string> { e.Date.ToString("dddd d MMMM yyyy, HH:mm") };
         if (e.Model.Length > 0) meta.Add(e.Model);
         meta.Add(e.Kind == "agent" ? $"agent · {e.Captures} action{(e.Captures > 1 ? "s" : "")}" : $"{e.Captures} capture{(e.Captures > 1 ? "s" : "")}");
+        int exchanges = PastConversations.Exchanges(e).Count;
+        if (exchanges > 1) meta.Add($"conversation de {exchanges} échanges");
         col.Children.Add(Theme.Column(4, question, Theme.Text(string.Join(" · ", meta), 12, brush: Theme.SecondaryBrush)));
 
         var answer = new MarkdownView { Markdown = e.Answer.Length == 0 ? "—" : e.Answer };
@@ -184,7 +202,14 @@ internal sealed class HistoryWindow : Window
         });
         var del = Form.Button("Supprimer", () => store.Delete(e.Id));
         del.Foreground = Theme.Frozen(Theme.Red);
-        col.Children.Add(Theme.Row(8, copy, del));
+        var again = Form.Button("Reprendre la conversation", () => resume(e), accent: true);
+        again.IsEnabled = CanResume(e);
+        // Info-bulle visible même quand le bouton est désactivé.
+        ToolTipService.SetShowOnDisabled(again, true);
+        again.ToolTip = CanResume(e)
+            ? $"Rouvre la bulle avec cette conversation{(exchanges > 1 ? $" ({exchanges} échanges)" : "")} : tu continues là où tu t'étais arrêté."
+            : ResumeUnavailable();
+        col.Children.Add(Theme.Row(8, again, copy, del));
         detail.Content = col;
     }
 }

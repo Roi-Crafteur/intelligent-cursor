@@ -68,6 +68,7 @@ struct HUDView: View {
             }
             .padding(cursorGap)
         }
+        .environment(\.discreetGlass, state.discreet)
         .padding(OverlayController.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
         .coordinateSpace(name: "hud")
@@ -115,7 +116,10 @@ struct HUDView: View {
 
     @ViewBuilder
     private var card: some View {
-        if state.phase == .typing && state.typed.isEmpty && !state.agentArmed && !state.discreet && state.attachments.isEmpty {
+        if state.canType && state.typed.hasPrefix("/") && !state.discreet {
+            CommandHint(typed: state.typed, alignment: hAlign)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: cornerPoint)))
+        } else if state.phase == .typing && state.typed.isEmpty && !state.agentArmed && !state.discreet && state.attachments.isEmpty {
             QuickActionsRow(state: state, actions: actions, alignment: hAlign)
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: cornerPoint)))
         } else if state.phase.showsCard {
@@ -124,6 +128,29 @@ struct HUDView: View {
                     insertion: .scale(scale: 0.94, anchor: cornerPoint).combined(with: .opacity),
                     removal: .opacity))
         }
+    }
+}
+
+/// Aide des commandes « / » tapées dans la barre.
+struct CommandHint: View {
+    var typed: String
+    var alignment: HorizontalAlignment
+
+    var body: some View {
+        let known = BackgroundAgent.command(typed) != nil || "/bg".hasPrefix(typed.lowercased())
+        HStack(spacing: 7) {
+            Image(systemName: known ? "moon.zzz" : "questionmark.circle")
+                .foregroundStyle(Palette.accent)
+            Text(known ? "/bg tâche : l'agent la fait en arrière-plan (commandes, fichiers, web), sans toucher à ta souris ni à ton écran. Tu continues ce que tu fais."
+                       : "Commande inconnue. /bg tâche : l'agent la fait en arrière-plan.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(width: HUDMetrics.normal.width, alignment: .leading)
+        .glass(RoundedRectangle(cornerRadius: 14, style: .continuous), shadow: false)
     }
 }
 
@@ -180,8 +207,11 @@ struct ChatBar: View {
             if mirrored { trailing; field; leading } else { leading; field; trailing }
         }
         .padding(.horizontal, m.barInset)
-        .frame(width: m.width, height: m.barHeight)
-        .glass(Capsule(), id: "shell", in: ns)
+        // Une ligne : même hauteur qu'avant ; plusieurs lignes : la barre grandit (coins gardés).
+        .padding(.vertical, (m.barHeight - (state.discreet ? 22 : 28)) / 2)
+        .frame(width: m.width)
+        .frame(minHeight: m.barHeight)
+        .glass(RoundedRectangle(cornerRadius: m.barHeight / 2, style: .continuous), id: "shell", in: ns)
         .onAppear { if state.phase == .typing { focusSoon() } }
         .onChange(of: state.focusField) { _, _ in focusSoon() }
     }
@@ -192,7 +222,7 @@ struct ChatBar: View {
             Circle()
                 .fill(LinearGradient(colors: [Palette.aurora[0], Palette.aurora[1]], startPoint: .top, endPoint: .bottom))
                 .frame(width: m.orb, height: m.orb)
-                .opacity(state.phase == .thinking || state.isStreaming ? 0.5 : 1)
+                .opacity(state.phase == .thinking || state.isStreaming ? 0.35 : 0.75)
         } else {
             Orb(size: m.orb, speed: state.phase == .thinking || state.agentRunning ? 1.2 : (state.isStreaming ? 0.6 : 0.18))
         }
@@ -202,11 +232,22 @@ struct ChatBar: View {
     private var field: some View {
         ZStack(alignment: .leading) {
             if state.canType {
-                TextField(placeholder, text: $state.typed)
+                TextField(placeholder, text: $state.typed, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: m.font))
+                    .lineLimit(1...6)
                     .focused($focused)
+                    // ↩ envoie ; ⇧↩ ou ⌥↩ va à la ligne (au point d'insertion).
+                    .onKeyPress(.return, phases: .down) { press in
+                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
+                            NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+                        } else {
+                            send()
+                        }
+                        return .handled
+                    }
                     .onSubmit(send)
+                    .help("↩ pour envoyer · ⇧↩ pour aller à la ligne · /bg tâche pour la faire en arrière-plan")
             } else {
                 Text(state.question)
                     .font(.system(size: m.font))
@@ -286,11 +327,12 @@ struct ChatBar: View {
         return Button(action: send) {
             Image(systemName: "arrow.up")
                 .font(.system(size: state.discreet ? 10 : 12, weight: .bold))
-                .foregroundStyle(empty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.white))
+                .foregroundStyle(empty ? AnyShapeStyle(.tertiary) : state.discreet ? AnyShapeStyle(.primary) : AnyShapeStyle(.white))
                 .frame(width: size, height: size)
                 .background(
                     Circle().fill(empty
-                        ? AnyShapeStyle(Color.primary.opacity(0.08))
+                        ? AnyShapeStyle(Color.primary.opacity(state.discreet ? 0.05 : 0.08))
+                        : state.discreet ? AnyShapeStyle(Color.primary.opacity(0.14))
                         : AnyShapeStyle(LinearGradient(colors: [Palette.aurora[0], Palette.aurora[1]],
                                                        startPoint: .topLeading, endPoint: .bottomTrailing)))
                 )
@@ -575,9 +617,9 @@ struct FinalAnswerField: View {
         .padding(.horizontal, discreet ? 9 : 12)
         .padding(.vertical, discreet ? 7 : 10)
         .background(RoundedRectangle(cornerRadius: discreet ? 9 : 12, style: .continuous)
-            .fill(Palette.accent.opacity(pulse ? 0.16 : 0.08)))
+            .fill(discreet ? Color.primary.opacity(pulse ? 0.1 : 0.04) : Palette.accent.opacity(pulse ? 0.16 : 0.08)))
         .overlay(RoundedRectangle(cornerRadius: discreet ? 9 : 12, style: .continuous)
-            .strokeBorder(Palette.accent.opacity(0.35), lineWidth: 1))
+            .strokeBorder(discreet ? Color.primary.opacity(0.1) : Palette.accent.opacity(0.35), lineWidth: discreet ? 0.6 : 1))
         .animation(.easeOut(duration: 0.2), value: pulse)
         .onChange(of: flash) { _, _ in
             pulse = true

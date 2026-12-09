@@ -95,13 +95,14 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.clickThrough) private var clickThrough = true
     @AppStorage(PrefKey.updateRepo) private var updateRepo = ""
     @AppStorage(PrefKey.autoUpdate) private var autoUpdate = true
+    @AppStorage(PrefKey.historyContextDays) private var historyDays = 5
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
         Form {
             Section("Modes") {
                 ModeToggle(isOn: $discreet, symbol: "eye.circle", title: "Mode discret",
-                           detail: "Interface minimale, sans animation ni voix. La réponse s'efface seule après 10 s.")
+                           detail: "Bulle réduite en verre transparent qui prend la couleur de ce qu'il y a dessous, sans animation ni voix. La réponse s'efface seule après 10 s.")
                 ModeToggle(isOn: $privateMode, symbol: "eye.slash", title: "Mode privé",
                            detail: "Rien n'est enregistré : ni historique, ni mémoire de conversation.")
                 ModeToggle(isOn: $autoSendSelection, symbol: "text.cursor", title: "Envoi immédiat du texte surligné",
@@ -112,6 +113,24 @@ private struct GeneralSettings: View {
                            detail: "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens ⌥ pour cliquer sur la bulle.")
                 ModeToggle(isOn: $webSearch, symbol: "globe", title: "Recherche web et API gratuites",
                            detail: "Pour l'actualité, la météo, les cours, Wikipédia… Claude ne cherche que si l'écran ne suffit pas (~0,01 $ par recherche web, API publiques gratuites).")
+            }
+
+            Section {
+                Stepper(value: $historyDays, in: 0...30) {
+                    HStack {
+                        Text("Conversations passées accessibles")
+                        Spacer()
+                        Text(historyDays == 0 ? "Désactivé" : "\(historyDays) jour\(historyDays > 1 ? "s" : "")")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("Mémoire des conversations")
+            } footer: {
+                Text("Claude (et l'agent) peut relire tes conversations de cette période quand tu y fais référence (« avec ce que tu as fait dans la discussion précédente, fais… »), et tu peux en reprendre une depuis l'Historique. Tout reste sur ce Mac ; rien en mode privé.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -193,6 +212,8 @@ private struct IntelligenceSettings: View {
     @AppStorage(PrefKey.customInstructions) private var custom = ""
     @AppStorage(PrefKey.humanize) private var humanize = false
     @AppStorage(Provider.prefKey) private var providerID = Provider.anthropic.rawValue
+    @AppStorage(PrefKey.rateLimitEnabled) private var rateLimit = false
+    @AppStorage(PrefKey.rateLimitPerMinute) private var perMinute = 10
 
     private var provider: Provider { Provider(rawValue: providerID) ?? .anthropic }
 
@@ -226,6 +247,25 @@ private struct IntelligenceSettings: View {
                 }
             } else {
                 ProviderModelSection(provider: provider).id("model-\(providerID)")
+            }
+
+            Section {
+                Toggle("Limiter les appels à l'API", isOn: $rateLimit)
+                if rateLimit {
+                    Stepper(value: $perMinute, in: 1...120) {
+                        HStack {
+                            Text("Appels par minute au maximum")
+                            Spacer()
+                            Text("\(perMinute)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            } header: {
+                Text("Limite d'appels")
+            } footer: {
+                Text("Désactivée par défaut. Au-delà de la limite, la demande suivante attend qu'une place se libère au lieu d'échouer. Compte tout : questions, recherches, chaque étape de l'agent et les tâches en arrière-plan.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
 
             Section {

@@ -214,6 +214,7 @@ internal static class CompatClient
     public static async Task<Result> StreamAsync(Provider provider, string? key, string model, string system,
         IReadOnlyList<JsonObject> messages, CancellationToken ct, Action<string> onText)
     {
+        await RateLimiter.AcquireAsync(ct);
         var url = provider.Url();
         if (url.Length == 0) throw new ProviderException("Indique l'adresse de l'API dans Réglages › Intelligence.");
         var all = new JsonArray { new JsonObject { ["role"] = "system", ["content"] = system } };

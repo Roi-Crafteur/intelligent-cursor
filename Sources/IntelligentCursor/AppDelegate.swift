@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
     private let discreetItem = NSMenuItem(title: "Mode discret", action: nil, keyEquivalent: "")
+    private let backgroundItem = NSMenuItem(title: "Arrêter les tâches en arrière-plan", action: nil, keyEquivalent: "")
     private let privateItem = NSMenuItem(title: "Mode privé", action: nil, keyEquivalent: "")
     private let humanizeItem = NSMenuItem(title: "Humanize", action: nil, keyEquivalent: "")
     private let agentItem = NSMenuItem(title: "Mode Agent (jusqu'à fermeture)", action: nil, keyEquivalent: "")
@@ -105,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Poser une question écrite", #selector(askTyped)))
         menu.addItem(item("Nouvelle conversation", #selector(newConversation)))
         menu.addItem(item("Historique…", #selector(openHistory), key: "y"))
+        backgroundItem.target = self
+        backgroundItem.action = #selector(stopBackground)
+        menu.addItem(backgroundItem)
         menu.addItem(.separator())
         for (i, sel) in [(discreetItem, #selector(toggleDiscreet)), (privateItem, #selector(togglePrivate)),
                          (humanizeItem, #selector(toggleHumanize)),
@@ -147,6 +151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         humanizeItem.state = Prefs.humanize ? .on : .off
         agentItem.state = Prefs.agentMode ? .on : .off
         agentAutoItem.state = Prefs.agentConfirm ? .off : .on
+        let bg = BackgroundAgent.shared.count
+        backgroundItem.isHidden = bg == 0
+        backgroundItem.title = "Arrêter \(bg > 1 ? "les \(bg) tâches" : "la tâche") en arrière-plan"
         let keys = Prefs.shortcut.keycaps().joined(separator: " ")
         if hotkeys.isRunning {
             statusLine.title = "Raccourci actif : \(keys)"
@@ -204,7 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openHistory() {
         if historyWindow == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: HistoryView()))
+            let w = NSWindow(contentViewController: NSHostingController(rootView: HistoryView(onResume: { [weak self] e in self?.resume(e) })))
             w.title = "Historique"
             w.styleMask = [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView]
             w.setContentSize(NSSize(width: 900, height: 600))
@@ -216,7 +223,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         historyWindow?.makeKeyAndOrderFront(nil)
     }
 
+    /// « Reprendre la conversation » depuis l'Historique : la fenêtre se ferme, la bulle s'ouvre au curseur.
+    private func resume(_ entry: HistoryEntry) {
+        historyWindow?.orderOut(nil)   // la capture d'écran montre ce qu'il y a dessous, pas l'Historique
+        onMain(after: 0.25) { [weak self] in self?.assistant.resumeConversation(entry) }
+    }
+
     @objc private func newConversation() { assistant.newConversation() }
+    @objc private func stopBackground() { BackgroundAgent.shared.stopAll() }
     @objc private func openSettingsAction() { showSettings() }
     @objc private func quit() { NSApp.terminate(nil) }
 

@@ -13,6 +13,8 @@ struct HistoryEntry: Codable, Identifiable, Hashable {
     var model: String
     var captures: Int
     var thumbnail: String?     // nom du fichier miniature
+    /// Conversation à laquelle appartient l'échange (nil pour les anciennes entrées : échange isolé).
+    var conversation: UUID?
 }
 
 /// Historique local : ~/Library/Application Support/IntelligentCursor/History (jamais envoyé ailleurs).
@@ -44,6 +46,13 @@ final class HistoryStore: ObservableObject {
         }
         entries.insert(e, at: 0)
         while entries.count > Self.limit, let last = entries.popLast() { removeFiles(of: last) }
+        save()
+    }
+
+    /// Rattache une entrée (ancienne, sans conversation) à une conversation reprise.
+    func link(_ id: HistoryEntry.ID, to conversation: UUID) {
+        guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].conversation == nil else { return }
+        entries[i].conversation = conversation
         save()
     }
 

@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
@@ -54,6 +55,16 @@ internal sealed class HudWindow : Window
     private bool copied;
     private int copiedGeneration;
 
+    // Verre « caméléon » du mode discret (voir Backdrop).
+    private bool excludedFromCapture;
+    private BitmapSource? backdrop;
+    private bool backdropBusy, backdropDirty;
+    private long lastBackdrop;
+    private readonly Dictionary<Border, Rect> backdropRects = new();
+    private static readonly Brush NormalFill = Theme.GlassFill, NormalStroke = Theme.GlassStroke;
+    private static readonly Brush DiscreetStroke = Theme.Frozen(Theme.Dark ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
+    private static readonly Brush DiscreetFallback = Backdrop.Fallback(Theme.Dark);
+
     // Éléments
     private readonly Grid root;
     private readonly Stack column;
@@ -82,6 +93,8 @@ internal sealed class HudWindow : Window
     private readonly Spinner spinner = new(16);
     // Actions rapides
     private readonly Stack quickRow;
+    private readonly Border cmdHint;
+    private readonly TextBlock cmdHintText, cmdHintGlyph;
     private readonly Border selectionCapsule;
     private readonly TextBlock selectionText;
     private readonly List<Border> quickButtons = new();
@@ -174,6 +187,11 @@ internal sealed class HudWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Padding = new Thickness(0),
             FocusVisualStyle = null,
+            // Plusieurs lignes : la barre grandit (jusqu'à 6 lignes, puis défilement).
+            TextWrapping = TextWrapping.Wrap,
+            AcceptsReturn = false,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            ToolTip = "Entrée pour envoyer · Maj+Entrée pour aller à la ligne · /bg tâche pour la faire en arrière-plan",
         };
         field.TextChanged += (_, _) =>
         {
@@ -182,7 +200,17 @@ internal sealed class HudWindow : Window
         };
         field.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter) { e.Handled = true; Send(); }
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            // Maj+Entrée (ou Ctrl+Entrée) : nouvelle ligne au point d'insertion.
+            if ((Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control)) != 0)
+            {
+                int at = field.SelectionStart;
+                field.SelectedText = "\r\n";
+                field.SelectionLength = 0;
+                field.CaretIndex = at + 2;
+            }
+            else Send();
         };
         field.PreviewMouseLeftButtonDown += (_, _) => { if (!IsKey) MakeKey(); };
         placeholder = Theme.Text("", 14.5, brush: Theme.TertiaryBrush);
@@ -247,6 +275,15 @@ internal sealed class HudWindow : Window
             buttons.Children.Add(btn);
         }
         quickRow = Theme.Column(7, selectionCapsule, buttons);
+
+        // Aide des commandes « / » tapées dans la barre.
+        cmdHintGlyph = Theme.Glyph(Icons.Clock, 12, Theme.AccentBrush);
+        cmdHintText = Theme.Text("", 11.5, FontWeights.Medium, Theme.SecondaryBrush, wrap: true);
+        cmdHintText.MaxWidth = HudMetrics.Normal.Width - 50;
+        var hintRow = Theme.Row(7, cmdHintGlyph, cmdHintText);
+        cmdHintGlyph.VerticalAlignment = VerticalAlignment.Top;
+        cmdHint = Theme.Glass(hintRow, 14, shadow: false, padding: new Thickness(12, 8, 12, 8));
+        cmdHint.Width = HudMetrics.Normal.Width;
 
         // MARK: Carte de réponse
         cardQuestion = Theme.Text("", 12, FontWeights.Medium, Theme.SecondaryBrush, wrap: true);
@@ -395,12 +432,12 @@ internal sealed class HudWindow : Window
         card = Theme.Glass(cardStack, 22, padding: new Thickness(18, 16, 18, 16));
 
         attachRow.Orientation = Orientation.Horizontal;
-        column = new Stack(Orientation.Vertical, 10, bar, pill, attachRow, quickRow, card);
+        column = new Stack(Orientation.Vertical, 10, bar, pill, attachRow, cmdHint, quickRow, card);
         root = new Grid { Margin = new Thickness(Inset) };
         root.Children.Add(column);
         Content = root;
 
-        foreach (FrameworkElement el in new FrameworkElement[] { pill, bar, attachRow, quickRow, card }) el.Visibility = Visibility.Collapsed;
+        foreach (FrameworkElement el in new FrameworkElement[] { pill, bar, attachRow, cmdHint, quickRow, card }) el.Visibility = Visibility.Collapsed;
 
         // Glisser-déposer de fichiers ou de dossiers sur la bulle.
         AllowDrop = true;
@@ -505,7 +542,8 @@ internal sealed class HudWindow : Window
         Native.SetExStyle(hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, Native.WS_EX_APPWINDOW);
         transparent = true;
         // Invisible des captures d'écran (les nôtres comprises) : Claude voit ce qu'il y a dessous.
-        if (!Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE))
+        excludedFromCapture = Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+        if (!excludedFromCapture)
             Log.Info("Exclusion des captures indisponible (Windows 10 2004 ou plus récent requis)");
     }
 
@@ -544,6 +582,8 @@ internal sealed class HudWindow : Window
         if (!IsVisible) Show();
         SetTransparent(true);
         Layout();
+        // Mode discret : le fond sous la bulle est capturé tout de suite (pas de flash d'un fond uni).
+        if (state.Discreet) CaptureBackdropNow();
         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         if (key) MakeKey();
         timer.Start();
@@ -625,6 +665,81 @@ internal sealed class HudWindow : Window
         if (interactive && state.BubbleClickable != clickable) state.BubbleClickable = clickable;
         bool wantsMouse = interactive && !passThrough && clickable && Contains(m.X, m.Y);
         SetTransparent(!wantsMouse);
+        if (state.Discreet) TickBackdrop();
+    }
+
+    // MARK: - Verre caméléon (mode discret)
+
+    private IEnumerable<Border> GlassPanels() => new Border[] { pill, bar, card }.Concat(attachRow.Children.OfType<Border>());
+
+    /// Style des panneaux : verre normal (fond clair translucide, ombre) ou discret (fond capturé, sans ombre).
+    private void ApplyGlass(bool discreet)
+    {
+        foreach (var p in GlassPanels())
+        {
+            bool chip = p.Parent == attachRow;
+            if (p is SmoothBorder sb)
+            {
+                if (discreet || chip) sb.SetShadow(0);
+                else sb.SetShadow(0.16, 30, 8);
+            }
+            var stroke = discreet ? DiscreetStroke : NormalStroke;
+            if (p.BorderBrush != stroke) p.BorderBrush = stroke;
+            if (!discreet && p.Background != NormalFill) p.Background = NormalFill;
+        }
+        if (discreet) UpdateBackdropBrushes();
+        else backdropRects.Clear();
+    }
+
+    /// Recapture régulière (le contenu dessous change : défilement, vidéo…), et tout de suite après un déplacement.
+    private void TickBackdrop()
+    {
+        if (!excludedFromCapture) { UpdateBackdropBrushes(); return; }
+        long now = Environment.TickCount64;
+        if (!backdropBusy && (now - lastBackdrop > (backdropDirty ? 80 : 350)))
+        {
+            backdropBusy = true;
+            backdropDirty = false;
+            lastBackdrop = now;
+            if (!Native.GetWindowRect(hwnd, out var r)) { backdropBusy = false; return; }
+            bool dark = Theme.Dark;
+            Task.Run(() => Backdrop.Capture(r, dark)).ContinueWith(t =>
+            {
+                backdropBusy = false;
+                if (t.IsCompletedSuccessfully && t.Result is BitmapSource img && state.Discreet) { backdrop = img; backdropRects.Clear(); }
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        UpdateBackdropBrushes();
+    }
+
+    private void CaptureBackdropNow()
+    {
+        if (!excludedFromCapture || hwnd == 0 || !Native.GetWindowRect(hwnd, out var r)) return;
+        if (Backdrop.Capture(r, Theme.Dark) is BitmapSource img) { backdrop = img; backdropRects.Clear(); }
+        lastBackdrop = Environment.TickCount64;
+        backdropDirty = false;
+    }
+
+    /// Place l'image capturée sous chaque panneau, alignée sur l'écran (y compris pendant les animations d'échelle).
+    private void UpdateBackdropBrushes()
+    {
+        foreach (var p in GlassPanels())
+        {
+            if (p.Visibility != Visibility.Visible) continue;
+            if (backdrop == null || !excludedFromCapture)
+            {
+                if (p.Background != DiscreetFallback) p.Background = DiscreetFallback;
+                continue;
+            }
+            Rect r;
+            try { r = TransformToDescendant(p)?.TransformBounds(new Rect(0, 0, W, H)) ?? Rect.Empty; }
+            catch (InvalidOperationException) { continue; }
+            if (r.IsEmpty) continue;
+            if (backdropRects.TryGetValue(p, out var old) && Math.Abs(old.X - r.X) < 0.25 && Math.Abs(old.Y - r.Y) < 0.25
+                && Math.Abs(old.Width - r.Width) < 0.25 && Math.Abs(old.Height - r.Height) < 0.25) continue;
+            backdropRects[p] = r;
+            p.Background = Backdrop.Brush(backdrop, r);
+        }
     }
 
     private void SetTransparent(bool on)
@@ -649,6 +764,7 @@ internal sealed class HudWindow : Window
         int x = (int)Math.Round(left ? a.X + p - w : a.X - p);
         int y = (int)Math.Round(up ? a.Y + p - h : a.Y - p);
         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        backdropDirty = true;
     }
 
     private void FocusField()
@@ -665,7 +781,7 @@ internal sealed class HudWindow : Window
 
     private void Send()
     {
-        var q = field.Text.Trim();
+        var q = field.Text.Replace("\r\n", "\n").Trim();
         // En pause, Entrée sans texte reprend simplement la tâche.
         if (q.Length == 0 && !state.AgentPaused) return;
         actions.Submit(q);
@@ -738,8 +854,8 @@ internal sealed class HudWindow : Window
         if (s.GrowsUp == headFirst)
         {
             column.Children.Clear();
-            if (s.GrowsUp) { column.Children.Add(quickRow); column.Children.Add(card); column.Children.Add(attachRow); column.Children.Add(bar); column.Children.Add(pill); }
-            else { column.Children.Add(bar); column.Children.Add(pill); column.Children.Add(attachRow); column.Children.Add(quickRow); column.Children.Add(card); }
+            if (s.GrowsUp) { column.Children.Add(quickRow); column.Children.Add(card); column.Children.Add(cmdHint); column.Children.Add(attachRow); column.Children.Add(bar); column.Children.Add(pill); }
+            else { column.Children.Add(bar); column.Children.Add(pill); column.Children.Add(attachRow); column.Children.Add(cmdHint); column.Children.Add(quickRow); column.Children.Add(card); }
         }
 
         // Écoute.
@@ -756,8 +872,11 @@ internal sealed class HudWindow : Window
         // Barre de chat.
         Anim.Show(bar, s.Phase.IsOpen(), corner, 0.6);
         bar.Width = m.Width;
-        bar.Height = m.BarHeight;
-        bar.Padding = new Thickness(m.BarInset, 0, m.BarInset, 0);
+        bar.Height = double.NaN;
+        bar.MinHeight = m.BarHeight;
+        bar.CornerRadius = new CornerRadius(m.BarHeight / 2);
+        bar.Padding = new Thickness(m.BarInset, 6, m.BarInset, 6);
+        field.MaxHeight = m.Font * 1.45 * 6;
         Grid.SetColumn(leading, s.GrowsLeft ? 2 : 0);
         Grid.SetColumn(trailing, s.GrowsLeft ? 0 : 2);
         Vis(orb, !discreet);
@@ -765,7 +884,7 @@ internal sealed class HudWindow : Window
         bool busy = s.Phase == Phase.Thinking || s.AgentRunning;
         orb.Speed = busy ? 1.2 : s.IsStreaming ? 0.6 : 0.18;
         orb.Level = s.Phase == Phase.Listening && s.Levels.Length > 0 ? s.Levels[^1] : 0;
-        discreetDot.Opacity = busy || s.IsStreaming ? 0.5 : 1;
+        discreetDot.Opacity = busy || s.IsStreaming ? 0.35 : 0.75;
 
         bool canType = s.CanType;
         Vis(field, canType);
@@ -798,15 +917,28 @@ internal sealed class HudWindow : Window
         double sendSize = discreet ? 22 : 28;
         sendBtn.Width = sendBtn.Height = sendSize;
         sendBtn.CornerRadius = new CornerRadius(sendSize / 2);
-        sendBtn.Background = empty ? Theme.Fill(0.08) : Theme.SendGradient();
-        sendGlyph.Foreground = empty ? Theme.TertiaryBrush : Brushes.White;
+        sendBtn.Background = empty ? Theme.Fill(discreet ? 0.05 : 0.08) : discreet ? Theme.Fill(0.14) : Theme.SendGradient();
+        sendGlyph.Foreground = empty ? Theme.TertiaryBrush : discreet ? Theme.PrimaryBrush : Brushes.White;
         sendGlyph.FontSize = discreet ? 10 : 12;
 
         // Pièces jointes de la prochaine question.
         RebuildAttachments(m);
+        ApplyGlass(discreet);
         Anim.Show(attachRow, s.Attachments.Count > 0 && (s.Phase == Phase.Listening || s.CanType), corner, 0.96);
         attachRow.MaxWidth = m.Width;
         attachRow.HorizontalAlignment = hAlign;
+
+        // Aide des commandes « / ».
+        bool slash = canType && s.Typed.StartsWith('/') && !discreet;
+        Anim.Show(cmdHint, slash, corner, 0.96);
+        if (slash)
+        {
+            bool known = BackgroundAgent.Command(s.Typed) != null || "/bg".StartsWith(s.Typed.Trim(), StringComparison.OrdinalIgnoreCase);
+            cmdHintGlyph.Text = known ? Icons.Clock : Icons.Info;
+            cmdHintText.Text = known
+                ? "/bg tâche : l'agent la fait en arrière-plan (commandes, fichiers, web), sans toucher à ta souris ni à ton écran. Tu continues ce que tu fais."
+                : "Commande inconnue. /bg tâche : l'agent la fait en arrière-plan.";
+        }
 
         // Actions rapides, ou carte de réponse.
         bool showQuick = s.Phase == Phase.Typing && s.Typed.Length == 0 && !s.AgentArmed && !discreet && s.Attachments.Count == 0;
@@ -884,7 +1016,8 @@ internal sealed class HudWindow : Window
         finalText.FontSize = discreet ? 13 : 15;
         finalBox.Padding = discreet ? new Thickness(9, 7, 9, 7) : new Thickness(12, 10, 12, 10);
         finalBox.CornerRadius = new CornerRadius(discreet ? 9 : 12);
-        finalBox.Background = Theme.Frozen(Theme.WithAlpha(Theme.Accent, copied ? 0.16 : 0.08));
+        finalBox.Background = discreet ? Theme.Fill(copied ? 0.1 : 0.04) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, copied ? 0.16 : 0.08));
+        finalBox.BorderBrush = discreet ? Theme.Fill(0.1) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.35));
         Vis(finalCopy, !s.IsStreaming);
         finalCopyGlyph.Text = copied ? Icons.Check : Icons.Copy;
         var copyColor = copied ? Theme.Frozen(Theme.Green) : Theme.AccentBrush;

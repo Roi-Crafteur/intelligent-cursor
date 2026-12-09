@@ -16,7 +16,7 @@ internal static class DesktopTools
         WriteClipboard = "write_clipboard";
 
     public static bool Handles(string name) => name is OpenApp or ListWindows or FocusWindow or RunCommand or TypeKeystrokes
-        or ReadClipboard or WriteClipboard;
+        or ReadClipboard or WriteClipboard or PastConversations.ToolName;
 
     /// Définitions envoyées à Claude (outils « client », exécutés ici).
     public static JsonArray Definitions() =>

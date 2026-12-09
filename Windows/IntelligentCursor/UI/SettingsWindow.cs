@@ -106,12 +106,22 @@ internal sealed class SettingsWindow : Window
     {
         var col = new Stack(Orientation.Vertical, 0);
         col.Children.Add(Form.Section("Modes", null,
-            Form.ModeToggle(Icons.Eye, "Mode discret", "Interface minimale, sans animation ni voix. La réponse s'efface seule après 10 s.", PrefKey.Discreet),
+            Form.ModeToggle(Icons.Eye, "Mode discret", "Bulle réduite en verre transparent qui prend la couleur de ce qu'il y a dessous, sans animation ni voix. La réponse s'efface seule après 10 s.", PrefKey.Discreet),
             Form.ModeToggle(Icons.EyeOff, "Mode privé", "Rien n'est enregistré : ni historique, ni mémoire de conversation.", PrefKey.PrivateMode),
             Form.ModeToggle(Icons.TextCursor, "Envoi immédiat du texte surligné", "Si du texte est surligné quand tu appelles l'app (double appui, ou maintien sans parler), il part tout de suite à Claude, sans rien écrire.", PrefKey.AutoSendSelection),
             Form.ModeToggle(Icons.Attach, "Joindre la sélection de l'Explorateur", "Si des fichiers ou un dossier sont sélectionnés dans l'Explorateur (ou sur le Bureau) quand tu appelles l'app, ils sont joints à ta question. Tu peux aussi glisser des fichiers sur la bulle.", PrefKey.AttachExplorerSelection),
             Form.ModeToggle(Icons.Agent, "Bulle traversante", "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens Maj pour cliquer sur la bulle.", PrefKey.ClickThrough),
             Form.ModeToggle(Icons.Globe, "Recherche web et API gratuites", "Pour l'actualité, la météo, les cours, Wikipédia… Claude ne cherche que si l'écran ne suffit pas (~0,01 $ par recherche web, API publiques gratuites).", PrefKey.WebSearch)));
+
+        // Mémoire des conversations
+        int[] dayChoices = [0, 1, 2, 3, 5, 7, 10, 14, 30];
+        int current = Prefs.HistoryContextDays;
+        if (!dayChoices.Contains(current)) dayChoices = dayChoices.Append(current).Order().ToArray();
+        var daysPicker = Form.Picker(dayChoices.Select(d => (d.ToString(), d == 0 ? "Désactivé" : $"{d} jour{(d > 1 ? "s" : "")}")),
+            current.ToString(), v => Prefs.HistoryContextDays = int.TryParse(v, out var d) ? d : 5);
+        col.Children.Add(Form.Section("Mémoire des conversations",
+            "Claude (et l'agent) peut relire tes conversations de cette période quand tu y fais référence (« avec ce que tu as fait dans la discussion précédente, fais… »), et tu peux en reprendre une depuis l'Historique. Tout reste sur ce PC ; rien en mode privé.",
+            Form.Row(Theme.Text("Conversations passées accessibles", 13), daysPicker)));
 
         // Mode Agent
         var fastRow = Form.Toggle("Mode rapide", PrefKey.AgentFast, "Opus 5.5 répond jusqu'à 2,5× plus vite. Coût de l'agent doublé (8 $ / 40 $ par million de tokens).");
@@ -202,6 +212,20 @@ internal sealed class SettingsWindow : Window
         ShowProvider(ProviderInfo.Current);
 
         // Style
+        // Limite d'appels
+        int[] rates = [2, 5, 10, 15, 20, 30, 60, 120];
+        int rate = Prefs.RateLimitPerMinute;
+        if (!rates.Contains(rate)) rates = rates.Append(rate).Order().ToArray();
+        var ratePicker = Form.Picker(rates.Select(r => (r.ToString(), $"{r} par minute")), rate.ToString(),
+            v => Prefs.RateLimitPerMinute = int.TryParse(v, out var r) ? r : 10);
+        var rateRow = Form.Row(Theme.Text("Appels au maximum", 13), ratePicker);
+        void SyncRate() => rateRow.Visibility = Prefs.RateLimitEnabled ? Visibility.Visible : Visibility.Collapsed;
+        SyncRate();
+        col.Children.Add(Form.Section("Limite d'appels",
+            "Désactivée par défaut. Au-delà de la limite, la demande suivante attend qu'une place se libère au lieu d'échouer. Compte tout : questions, recherches, chaque étape de l'agent et les tâches en arrière-plan.",
+            Form.Toggle("Limiter les appels à l'API", PrefKey.RateLimitEnabled, changed: _ => SyncRate()),
+            rateRow));
+
         col.Children.Add(Form.Section("Style des réponses",
             "Aussi accessible avec le bouton « crayon » de la barre, le menu de l'icône, et l'action rapide « Humaniser » pour réécrire un texte sélectionné.",
             Form.ModeToggle(Icons.Scribble, "Humanize", "2 ou 3 phrases, naturelles et humaines, un peu générales et approximatives, comme écrites rapidement, mais toujours correctes. Pas de liste, pas de jargon, pas de tournures d'IA.", PrefKey.Humanize)));

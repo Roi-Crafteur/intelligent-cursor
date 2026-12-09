@@ -45,6 +45,7 @@ struct ClaudeClient {
                 speed: String? = nil,
                 onBlockStart: (@MainActor ([String: Any]) -> Void)? = nil,
                 onText: @escaping @MainActor (String) -> Void) async throws -> Result {
+        try await RateLimiter.acquire()
         // Fil de messages : une requête « continue » n'envoie que les nouveaux messages, sans system ni tools.
         let continuing = (thread?["type"] as? String) == "continue"
         var body: [String: Any] = [

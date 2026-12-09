@@ -10,7 +10,8 @@ enum DesktopTools {
                writeClipboard = "write_clipboard"
 
     static func handles(_ name: String) -> Bool {
-        [openApp, listWindows, focusWindow, runCommand, typeKeystrokes, readClipboard, writeClipboard].contains(name)
+        [openApp, listWindows, focusWindow, runCommand, typeKeystrokes, readClipboard, writeClipboard,
+         PastConversations.toolName].contains(name)
     }
 
     struct ToolError: LocalizedError {

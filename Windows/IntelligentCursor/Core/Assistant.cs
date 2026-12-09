@@ -11,6 +11,8 @@ internal sealed class Assistant
     public readonly HudWindow Overlay;
     public readonly PointerController Pointer = new();
     public Action OpenSettings = () => { };
+    /// Fin d'une tâche en arrière-plan : (titre, texte) à afficher en notification.
+    public Action<string, string> Notify = (_, _) => { };
 
     private readonly SpeechRecognizer speech = new();
     private readonly Speaker speaker = new();
@@ -28,6 +30,8 @@ internal sealed class Assistant
     private DateTime lastExchange = DateTime.MinValue;
     private const double FollowUpWindow = 180;
     private const int MaxTurns = 6;
+    /// Conversation en cours : relie ses échanges dans l'historique (pour la reprendre plus tard).
+    private Guid conversationId = Guid.NewGuid();
 
     private string rawAnswer = "";
     private Task<string?>? selectionTask;
@@ -63,6 +67,12 @@ internal sealed class Assistant
             RemoveAttachment = a => State.RemoveAttachment(a),
             PauseAgent = PauseOrResumeAgent,
             StopAgent = StopAgent,
+        });
+        // Limite d'appels atteinte : la bulle affiche l'attente.
+        RateLimiter.OnWait = s => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            if (State.Phase != Phase.Thinking && !State.IsStreaming && !State.AgentRunning) return;
+            State.Activity = s is int n ? $"Limite d'appels atteinte · reprise dans {n} s…" : null;
         });
         speech.OnPartial = t => State.Transcript = t;
         speech.OnLevel = l => State.PushLevel(l);
@@ -323,11 +333,87 @@ internal sealed class Assistant
         Overlay.Hide();
     }
 
+    /// « /bg tâche » : l'agent travaille en arrière-plan, sans écran ni souris ; la bulle se ferme tout de suite.
+    private async void StartBackground(string task)
+    {
+        if (task.Length == 0)
+        {
+            State.Typed = "/bg ";
+            ShowError("Écris la tâche après /bg, par exemple : /bg convertis les PNG du Bureau en JPEG.");
+            return;
+        }
+        if (Prefs.ApiKey is not string apiKey)
+        {
+            ShowError("Les tâches en arrière-plan fonctionnent avec Claude : ajoute une clé Anthropic dans Réglages › Intelligence.");
+            return;
+        }
+        StopCapturing();
+        captureTasks = new();
+        var attached = State.TakeAttachments();
+        // Juste après des questions : la tâche en reçoit le fil.
+        var preface = new List<JsonObject>();
+        var earlier = HistoryStore.Shared.Entries.Where(e => e.Conversation == conversationId).Reverse().ToList();
+        if (HasConversation && earlier.Count > 0)
+            preface.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = "The conversation so far with the user (for context; the task below is what to do now):\n<conversation>\n"
+                    + PastConversations.Transcript(earlier) + "\n</conversation>",
+            });
+        else conversationId = Guid.NewGuid();
+        var conversation = conversationId;
+        var modelName = Prefs.AgentModel.ShortName();
+        Dismiss();
+        int n = BackgroundAgent.Shared.Count + 1;
+        Toast.Show($"En arrière-plan{(n > 1 ? $" ({n} tâches)" : "")} : {(task.Length > 60 ? task[..60] + "…" : task)}", Icons.Clock, 2500);
+        var parts = Attachments.ClaudeBlocks(await ReadAttachments(attached)).ToList();
+        BackgroundAgent.Shared.Start(task, preface.Concat(parts).ToList(), apiKey, (summary, ok, actions) =>
+        {
+            if (!Prefs.PrivateMode)
+                HistoryStore.Shared.Add(new HistoryEntry
+                {
+                    Kind = "agent", Question = "/bg " + task, Answer = summary, Model = modelName + " · arrière-plan",
+                    Captures = actions, Conversation = conversation,
+                }, null);
+            Notify(ok ? "Tâche en arrière-plan terminée" : "Tâche en arrière-plan interrompue",
+                (task.Length > 60 ? task[..60] + "…" : task) + "\n" + (summary.Length > 200 ? summary[..200] + "…" : summary));
+        });
+    }
+
+    /// Reprend une conversation de l'historique : ses derniers échanges redeviennent le contexte,
+    /// et la barre s'ouvre pour la suite.
+    public void ResumeConversation(HistoryEntry entry)
+    {
+        if (State.AgentRunning || !PastConversations.IsRecent(entry)) return;
+        var id = entry.Conversation ?? Guid.NewGuid();
+        if (entry.Conversation == null) HistoryStore.Shared.Link(entry.Id, id);
+        // Texte seulement (pas les captures d'alors), et de quoi poser encore quelques questions.
+        var items = PastConversations.Exchanges(entry).Where(PastConversations.IsRecent).TakeLast(MaxTurns - 2).ToList();
+        history.Clear();
+        compatHistory.Clear();
+        foreach (var e in items)
+        {
+            var q = (e.Kind == "agent" ? "(Agent task) " : "") + e.Question;
+            var a = e.Answer.Length == 0 ? "(no answer)" : e.Answer;
+            history.Add(new JsonObject { ["role"] = "user", ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = q }) });
+            history.Add(new JsonObject { ["role"] = "assistant", ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = a }) });
+            compatHistory.Add(new JsonObject { ["role"] = "user", ["content"] = q });
+            compatHistory.Add(new JsonObject { ["role"] = "assistant", ["content"] = a });
+        }
+        container = null;
+        conversationId = id;
+        lastExchange = DateTime.Now;
+        agentRunner = null;
+        Log.Info($"Conversation reprise ({items.Count} échanges)");
+        OpenTypingBar();
+    }
+
     public void NewConversation()
     {
         history.Clear();
         compatHistory.Clear();
         container = null;
+        conversationId = Guid.NewGuid();
         lastExchange = DateTime.MinValue;
         State.FollowUp = false;
         Dismiss();
@@ -380,6 +466,7 @@ internal sealed class Assistant
 
     private async void Ask(string question, string? display = null, bool forceQuestion = false)
     {
+        if (!forceQuestion && BackgroundAgent.Command(question) is string bgTask) { StartBackground(bgTask); return; }
         if (State.AgentArmed && !forceQuestion) { RunAgent(question, resume: State.AgentCanResume && agentRunner != null); return; }
         var provider = ProviderInfo.Current;
         var apiKey = provider.Key();
@@ -430,7 +517,7 @@ internal sealed class Assistant
                 await AskCompatible(provider, apiKey, question, frames, parts, ct);
                 return;
             }
-            if (!HasConversation) { history.Clear(); container = null; }
+            if (!HasConversation) { history.Clear(); container = null; conversationId = Guid.NewGuid(); }
             var userMessage = new JsonObject { ["role"] = "user", ["content"] = Content(question, frames, parts) };
             // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
             var turn = new List<JsonObject> { userMessage };
@@ -444,7 +531,7 @@ internal sealed class Assistant
                 rounds++;
                 pendingSeparator = true;
                 result = await client.StreamAsync(apiKey!, model, Prefs.Effort, system, history.Concat(turn).ToList(),
-                    web ? WebTools.Definitions() : null, ct, Receive, BlockStarted, container);
+                    QuestionTools(web), ct, Receive, BlockStarted, container);
                 if (ct.IsCancellationRequested) return;
                 container = result.Container ?? container;
                 var blocks = Cleaned(result.Content);
@@ -459,7 +546,7 @@ internal sealed class Assistant
                 if (result.StopReason == "tool_use" && uses.Count > 0 && rounds < 8)
                 {
                     turn.Add(Message("assistant", blocks));
-                    turn.Add(new JsonObject { ["role"] = "user", ["content"] = await RunTools(result.Content, ct) });
+                    turn.Add(new JsonObject { ["role"] = "user", ["content"] = await RunTools(result.Content, conversationId, ct) });
                     continue;
                 }
                 if (blocks.Count > 0) turn.Add(Message("assistant", blocks));
@@ -488,12 +575,17 @@ internal sealed class Assistant
             ShowError($"Choisis un modèle {provider.ShortName()} dans Réglages › Intelligence.");
             return;
         }
-        if (!HasConversation) compatHistory.Clear();
+        if (!HasConversation) { compatHistory.Clear(); conversationId = Guid.NewGuid(); }
         // Pas de recherche web ici : elle passe par les outils serveur d'Anthropic.
         var system = Prompts.SystemPrompt(Prefs.CustomInstructions, false, State.Humanize);
         var (attachedText, attachedImages) = Attachments.CompatParts(parts);
         var context = (attachedText.Length > 0 ? attachedText + "\n\n" : "") + Context(question, frames);
-        var user = new JsonObject { ["role"] = "user", ["content"] = CompatContent(provider, context, frames, attachedImages) };
+        // Pas d'outils ici : si la question parle d'une conversation passée, on la joint directement
+        // (sans la garder dans l'historique de la conversation).
+        var sent = context;
+        if (PastConversations.Enabled && PastConversations.MentionsPast(question))
+            sent = $"<past_conversations>\n{PastConversations.Digest("", conversationId, 12_000)}\n</past_conversations>\n\n" + context;
+        var user = new JsonObject { ["role"] = "user", ["content"] = CompatContent(provider, sent, frames, attachedImages) };
         bool withoutImages = false;
         CompatClient.Result result;
         try
@@ -505,7 +597,7 @@ internal sealed class Assistant
             // Modèle sans vision : on repose la question sans la capture d'écran.
             Log.Info($"{provider.ShortName()} : images refusées, nouvel essai sans capture ({e.Message})");
             withoutImages = true;
-            user["content"] = context + "\n\n(No screenshot: this model cannot read images. Answer from the question alone and do not output point tags.)";
+            user["content"] = sent + "\n\n(No screenshot: this model cannot read images. Answer from the question alone and do not output point tags.)";
             result = await CompatClient.StreamAsync(provider, key, model, system, compatHistory.Append(user).ToList(), ct, Receive);
         }
         if (ct.IsCancellationRequested) return;
@@ -555,7 +647,15 @@ internal sealed class Assistant
             .Where(b => !(ClaudeClient.Str(b["type"]) == "text" && string.IsNullOrEmpty(ClaudeClient.Str(b["text"]))))
             .ToList();
 
-    private static async Task<JsonArray> RunTools(List<JsonObject> content, CancellationToken ct)
+    /// Outils des questions : web (si activé) et conversations passées (si autorisées).
+    private static JsonArray? QuestionTools(bool web)
+    {
+        var tools = web ? WebTools.Definitions() : new JsonArray();
+        if (PastConversations.Enabled) tools.Add(PastConversations.Definition());
+        return tools.Count > 0 ? tools : null;
+    }
+
+    private static async Task<JsonArray> RunTools(List<JsonObject> content, Guid conversation, CancellationToken ct)
     {
         var results = new JsonArray();
         foreach (var use in content.Where(b => ClaudeClient.Str(b["type"]) == "tool_use"))
@@ -564,10 +664,12 @@ internal sealed class Assistant
             string text;
             bool isError;
             if (use["_invalid"] is JsonValue) (text, isError) = ("Error: the tool input was not valid JSON.", true);
+            else if (ClaudeClient.Str(use["name"]) == PastConversations.ToolName)
+                (text, isError) = (PastConversations.Run(use["input"] as JsonObject ?? new JsonObject(), conversation), false);
             else if (ClaudeClient.Str(use["name"]) == "free_api")
                 (text, isError) = await WebTools.RunFreeApi(use["input"] as JsonObject ?? new JsonObject(), ct);
             else (text, isError) = ("Error: unknown tool.", true);
-            Log.Info($"Outil free_api → {(isError ? "erreur" : "ok")}");
+            Log.Info($"Outil {ClaudeClient.Str(use["name"]) ?? "?"} → {(isError ? "erreur" : "ok")}");
             results.Add(new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = id, ["content"] = text, ["is_error"] = isError });
         }
         return results;
@@ -575,7 +677,8 @@ internal sealed class Assistant
 
     private void BlockStarted(JsonObject block)
     {
-        if (WebTools.Activity(block) is string a)
+        bool past = ClaudeClient.Str(block["type"]) == "tool_use" && ClaudeClient.Str(block["name"]) == PastConversations.ToolName;
+        if ((past ? PastConversations.Activity : WebTools.Activity(block)) is string a)
         {
             State.Activity = a;
             if (State.Phase == Phase.Answering && State.Answer.Length == 0 && State.FinalAnswer == null) State.Phase = Phase.Thinking;
@@ -687,7 +790,7 @@ internal sealed class Assistant
     {
         if (State.PrivateMode || State.Question.Length == 0) return;
         var answer = string.Join("\n\n", new[] { State.FinalAnswer, State.Answer }.Where(s => !string.IsNullOrEmpty(s)));
-        var entry = new HistoryEntry { Kind = kind, Question = State.Question, Answer = answer, Model = State.ModelName, Captures = captures };
+        var entry = new HistoryEntry { Kind = kind, Question = State.Question, Answer = answer, Model = State.ModelName, Captures = captures, Conversation = conversationId };
         HistoryStore.Shared.Add(entry, screenshot);
     }
 
@@ -830,6 +933,20 @@ internal sealed class Assistant
         captureTasks = new();
         var attached = State.TakeAttachments();
         var tgt = target ?? ScreenTarget.UnderMouse();
+        // Nouvelle tâche juste après des questions (ou une conversation reprise) : l'agent en reçoit le fil.
+        var preface = new List<JsonObject>();
+        if (!resume)
+        {
+            var earlier = HistoryStore.Shared.Entries.Where(e => e.Conversation == conversationId).Reverse().ToList();
+            if (HasConversation && earlier.Count > 0)
+                preface.Add(new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = "The conversation so far with the user (for context; the task below is what to do now):\n<conversation>\n"
+                        + PastConversations.Transcript(earlier) + "\n</conversation>",
+                });
+            else conversationId = Guid.NewGuid();
+        }
         var cts = new CancellationTokenSource();
         streamCts = cts;
         var ct = cts.Token;
@@ -845,7 +962,7 @@ internal sealed class Assistant
                 return;
             }
             var first = frames.Count > 0 ? frames[^1] : null;
-            var parts = Attachments.ClaudeBlocks(await ReadAttachments(attached)).ToList();
+            var parts = preface.Concat(Attachments.ClaudeBlocks(await ReadAttachments(attached))).ToList();
             if (ct.IsCancellationRequested) return;
             State.AgentAuto = !Prefs.AgentConfirm;
             var runner = resume && agentRunner != null ? agentRunner : new AgentRunner(tgt, first!, Prefs.AgentConfirm)

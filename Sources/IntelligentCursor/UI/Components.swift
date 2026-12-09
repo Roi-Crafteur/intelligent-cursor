@@ -84,20 +84,36 @@ struct ShimmerText: View {
     }
 }
 
+/// Mode discret : verre le plus transparent possible (il prend la couleur de ce qu'il y a dessous).
+private struct DiscreetGlassKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    var discreetGlass: Bool {
+        get { self[DiscreetGlassKey.self] }
+        set { self[DiscreetGlassKey.self] = newValue }
+    }
+}
+
 /// Verre : Liquid Glass sur macOS 26 (avec morphing entre formes), matériau translucide avant.
+/// En mode discret : verre « clair » (sans dépoli opaque), sans ombre ni liseré marqué.
 struct GlassModifier<S: Shape>: ViewModifier {
     var shape: S
     var id: String?
     var ns: Namespace.ID?
     var shadow: Bool
+    @Environment(\.discreetGlass) private var discreet
 
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            let glassed = content.glassEffect(.regular, in: shape)
+            let glassed = content.glassEffect(discreet ? .clear : .regular, in: shape)
             Group {
                 if let id, let ns { glassed.glassEffectID(id, in: ns) } else { glassed }
             }
-            .shadow(color: .black.opacity(shadow ? 0.16 : 0), radius: 16, y: 6)
+            .shadow(color: .black.opacity(shadow && !discreet ? 0.16 : 0), radius: 16, y: 6)
+        } else if discreet {
+            content
+                .background(.ultraThinMaterial.opacity(0.55), in: shape)
+                .overlay(shape.stroke(.white.opacity(0.12), lineWidth: 0.6))
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)

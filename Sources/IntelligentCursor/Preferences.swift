@@ -25,6 +25,9 @@ enum PrefKey {
     static let agentModel = "agentModel"
     static let agentFast = "agentFast"
     static let bindings = "bindings"
+    static let historyContextDays = "historyContextDays"
+    static let rateLimitEnabled = "rateLimitEnabled"
+    static let rateLimitPerMinute = "rateLimitPerMinute"
 }
 
 enum ModelChoice: String, CaseIterable, Identifiable {
@@ -75,6 +78,9 @@ enum Prefs {
             PrefKey.attachFinderSelection: true,
             PrefKey.agentModel: ModelChoice.opus.rawValue,
             PrefKey.agentFast: true,
+            PrefKey.historyContextDays: 5,
+            PrefKey.rateLimitEnabled: false,
+            PrefKey.rateLimitPerMinute: 10,
         ])
     }
 
@@ -117,6 +123,11 @@ enum Prefs {
         get { d.bool(forKey: PrefKey.humanize) }
         set { d.set(newValue, forKey: PrefKey.humanize) }
     }
+    /// Nombre de jours d'historique que Claude peut relire ou reprendre (0 = jamais).
+    static var historyContextDays: Int { max(0, min(d.integer(forKey: PrefKey.historyContextDays), 90)) }
+    /// Limite d'appels à l'API par minute (désactivée par défaut).
+    static var rateLimitEnabled: Bool { d.bool(forKey: PrefKey.rateLimitEnabled) }
+    static var rateLimitPerMinute: Int { max(1, min(d.integer(forKey: PrefKey.rateLimitPerMinute), 600)) }
     /// false = l'agent agit automatiquement, sans demander.
     static var agentConfirm: Bool {
         get { d.bool(forKey: PrefKey.agentConfirm) }

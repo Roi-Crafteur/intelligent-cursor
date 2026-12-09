@@ -14,7 +14,8 @@ internal static class PrefKey
         Discreet = "discreet", PrivateMode = "privateMode", AgentMode = "agentMode", AgentConfirm = "agentConfirm",
         WebSearch = "webSearch", ClickThrough = "clickThrough", UpdateRepo = "updateRepo", AutoUpdate = "autoUpdate",
         Humanize = "humanize", AutoSendSelection = "autoSendSelection", AgentModel = "agentModel", AgentFast = "agentFast", AttachExplorerSelection = "attachExplorerSelection",
-        Bindings = "bindings";
+        Bindings = "bindings", HistoryContextDays = "historyContextDays",
+        RateLimitEnabled = "rateLimitEnabled", RateLimitPerMinute = "rateLimitPerMinute";
 }
 
 internal enum ModelChoice { Opus, Sonnet, Haiku }
@@ -84,6 +85,9 @@ internal static class Prefs
         [PrefKey.AgentModel] = "claude-opus-5-5",
         [PrefKey.AgentFast] = true,
         [PrefKey.AttachExplorerSelection] = true,
+        [PrefKey.HistoryContextDays] = 5,
+        [PrefKey.RateLimitEnabled] = false,
+        [PrefKey.RateLimitPerMinute] = 10,
     };
 
     private static JsonObject Load()
@@ -128,6 +132,15 @@ internal static class Prefs
         return Defaults.TryGetValue(key, out var d) && d is string ds ? ds : "";
     }
 
+    public static int GetInt(string key)
+    {
+        lock (Gate)
+        {
+            if (data[key] is JsonValue v && v.TryGetValue<int>(out var i)) return i;
+        }
+        return Defaults.TryGetValue(key, out var d) && d is int di ? di : 0;
+    }
+
     public static JsonNode? GetNode(string key)
     {
         lock (Gate) return data[key]?.DeepClone();
@@ -135,6 +148,7 @@ internal static class Prefs
 
     public static void Set(string key, bool value) => SetNode(key, JsonValue.Create(value));
     public static void Set(string key, string value) => SetNode(key, JsonValue.Create(value));
+    public static void Set(string key, int value) => SetNode(key, JsonValue.Create(value));
 
     public static void SetNode(string key, JsonNode? value)
     {
@@ -155,6 +169,19 @@ internal static class Prefs
     public static ModelChoice AgentModel => ModelChoiceExt.FromId(GetString(PrefKey.AgentModel));
     /// Mode rapide d'Opus 5.5 pour l'agent : sortie jusqu'à 2,5× plus rapide, prix doublé.
     public static bool AgentFast => GetBool(PrefKey.AgentFast);
+    /// Limite d'appels à l'API par minute (désactivée par défaut).
+    public static bool RateLimitEnabled => GetBool(PrefKey.RateLimitEnabled);
+    public static int RateLimitPerMinute
+    {
+        get => Math.Clamp(GetInt(PrefKey.RateLimitPerMinute), 1, 600);
+        set => Set(PrefKey.RateLimitPerMinute, Math.Clamp(value, 1, 600));
+    }
+    /// Nombre de jours d'historique que Claude peut relire ou reprendre (0 = jamais).
+    public static int HistoryContextDays
+    {
+        get => Math.Clamp(GetInt(PrefKey.HistoryContextDays), 0, 90);
+        set => Set(PrefKey.HistoryContextDays, Math.Clamp(value, 0, 90));
+    }
     public static string Effort => GetString(PrefKey.Effort) is { Length: > 0 } e ? e : "low";
     public static string Language => GetString(PrefKey.Language) is { Length: > 0 } l ? l : "fr-FR";
     public static bool SpeakAnswers => GetBool(PrefKey.SpeakAnswers);

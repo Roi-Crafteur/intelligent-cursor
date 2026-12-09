@@ -183,6 +183,7 @@ enum CompatClient {
     static func stream(provider: Provider, key: String?, model: String, system: String,
                        messages: [[String: Any]],
                        onText: @escaping @MainActor (String) -> Void) async throws -> Result {
+        try await RateLimiter.acquire()
         let base = provider.url
         guard !base.isEmpty, let endpoint = URL(string: "\(base)/chat/completions") else {
             throw ProviderError(message: "Indique l'adresse de l'API dans Réglages › Intelligence.")

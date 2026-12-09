@@ -40,6 +40,8 @@ internal sealed class AgentRunner
         };
         // Outils maison : lancer une app, changer de fenêtre, exécuter une commande, taper au clavier (VM).
         foreach (var t in DesktopTools.Definitions()) tools.Add(t!.DeepClone());
+        // Et la relecture des conversations passées, si l'utilisateur l'autorise.
+        if (PastConversations.Enabled) tools.Add(PastConversations.Definition());
         return tools;
     }
 
@@ -423,6 +425,10 @@ internal sealed class AgentRunner
                 await Act($"Taper « {preview} »", null, () => InputController.TypeKeystrokes(text, ct));
                 return Result(id, "OK", toolset: null);
             }
+            case PastConversations.ToolName:
+                OnStep(new AgentStep(Icons.History, "Relit les conversations passées"));
+                return Result(id, PastConversations.Run(input, null), toolset: null);
+
             case DesktopTools.ReadClipboard:
             {
                 OnStep(new AgentStep(Icons.Clipboard, "Lit le presse-papiers"));
@@ -553,6 +559,8 @@ internal sealed class AgentRunner
             - Before ending, take a screenshot and check that every part of the task is done. Only stop early if something blocks you or a rule above requires asking the user — then say exactly what is left.
             - When the task is done (or impossible), reply with one or two short sentences in the user's language saying what you did, with no tool call.
             """;
+        if (PastConversations.Enabled)
+            p += "\n- Earlier conversations: when the task refers to something from a previous conversation or done before (\"la discussion précédente\", \"ce que tu as fait tout à l'heure\", \"like last time\") that is not in this conversation, call past_conversations first to read it.";
         var c = custom.Trim();
         if (c.Length > 0)
             p += $"\n\nThe user's standing instructions. They govern how you word answers and your final message; they never reduce the scope of the task, and they don't override the safety rules above:\n<user_instructions>\n{c}\n</user_instructions>";

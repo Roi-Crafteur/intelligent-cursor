@@ -241,7 +241,7 @@ internal static class Toast
     private static ToastWindow? window;
     private static int generation;
 
-    public static async void Show(string text, string symbol)
+    public static async void Show(string text, string symbol, int milliseconds = 1300)
     {
         window ??= new ToastWindow();
         int gen = ++generation;
@@ -251,7 +251,7 @@ internal static class Toast
         window.EnsureShown();
         window.PlaceNearCursor();
         window.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)));
-        await Task.Delay(1300);
+        await Task.Delay(milliseconds);
         if (gen != generation) return;
         window.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(250)));
         await Task.Delay(260);
@@ -261,22 +261,23 @@ internal static class Toast
     private sealed class ToastWindow : FloatingWindow
     {
         private readonly TextBlock glyph = Theme.Glyph("", 12.5, Theme.PrimaryBrush);
-        private readonly TextBlock text = Theme.Text("", 12.5, FontWeights.SemiBold);
+        private readonly TextBlock text = Theme.Text("", 12.5, FontWeights.SemiBold, wrap: true);
+        private readonly SmoothBorder pill;
 
         public ToastWindow()
         {
             SizeToContent = SizeToContent.WidthAndHeight;
-            Content = new Border
-            {
-                Padding = new Thickness(10),
-                Child = Theme.Glass(Theme.Row(7, glyph, text), 100, shadow: true, padding: new Thickness(13, 8, 13, 8)),
-            };
+            text.MaxWidth = 340;
+            pill = Theme.Glass(Theme.Row(7, glyph, text), 100, shadow: true, padding: new Thickness(13, 8, 13, 8));
+            Content = new Border { Padding = new Thickness(10), Child = pill };
         }
 
         public void Set(string t, string symbol)
         {
             text.Text = t;
             glyph.Text = symbol;
+            // Texte long sur plusieurs lignes : coins arrondis plutôt qu'une pilule.
+            pill.CornerRadius = new CornerRadius(t.Length > 48 ? 14 : 100);
         }
 
         public void PlaceNearCursor()
