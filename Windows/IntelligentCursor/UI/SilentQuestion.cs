@@ -168,7 +168,8 @@ internal sealed class SilentQuestion
             + "Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, "
             + "no point tags. Keep it as short as the question allows (a word, a letter, a number, a sentence). "
             + "If the screen asks for a longer text (an essay, a message to write), write that text and nothing else. "
-            + "Answer in the language of the question shown on screen.";
+            + "Answer in the language of the question shown on screen. Never describe the screen, the cursor or "
+            + "your reasoning, and never say which question you picked: just the answer.";
         if (typing) s += "\nThe answer will be typed into a text field: one paragraph, no line breaks unless the text truly needs them.";
         if (humanize) s += "\nWrite like a person, naturally: no em dashes, no lists, no stock phrases.";
         var c = custom.Trim();
@@ -326,7 +327,7 @@ internal sealed class SilentQuestion
     {
         if (phase != Phase.Ready || window == null) return;
         var c = Native.Cursor;
-        bool inside = window.Contains(c.X, c.Y, 4);
+        bool inside = window.Contains(c.X, c.Y, 8);
         if (inside != window.Expanded) window.SetExpanded(inside, answer);
         if (window.Expanded) window.TickGlass();
     }
@@ -381,6 +382,7 @@ internal sealed class SilentDotWindow : FloatingWindow
         mark.Visibility = Visibility.Collapsed;
         dot.Stroke = null;
         dot.StrokeThickness = 0;
+        dot.RenderTransform = Transform.Identity;
         switch (style)
         {
             case DotStyle.Pulse or DotStyle.PulseFast:
@@ -393,10 +395,17 @@ internal sealed class SilentDotWindow : FloatingWindow
                 });
                 break;
             case DotStyle.Solid:
-                dot.Width = dot.Height = 7;
-                dot.Fill = Ink(0.55);
-                dot.Stroke = Theme.Dark ? new SolidColorBrush(Color.FromArgb(128, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(128, 255, 255, 255));
+                // Liseré contrasté (visible sur fond clair comme foncé) et petit « pop » à l'apparition.
+                dot.Width = dot.Height = 8;
+                dot.Fill = Ink(0.65);
+                dot.Stroke = Theme.Dark ? new SolidColorBrush(Color.FromArgb(153, 0, 0, 0)) : new SolidColorBrush(Color.FromArgb(153, 255, 255, 255));
                 dot.StrokeThickness = 1;
+                dot.RenderTransformOrigin = new Point(0.5, 0.5);
+                var pop = new ScaleTransform(1.6, 1.6);
+                dot.RenderTransform = pop;
+                var ease = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.6 };
+                pop.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.6, 1, TimeSpan.FromMilliseconds(350)) { EasingFunction = ease });
+                pop.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.6, 1, TimeSpan.FromMilliseconds(350)) { EasingFunction = ease });
                 break;
             case DotStyle.Ring:
                 dot.Width = dot.Height = 7;

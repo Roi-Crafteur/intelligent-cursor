@@ -158,7 +158,8 @@ final class SilentQuestion {
         Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, \
         no point tags. Keep it as short as the question allows (a word, a letter, a number, a sentence). \
         If the screen asks for a longer text (an essay, a message to write), write that text and nothing else. \
-        Answer in the language of the question shown on screen.
+        Answer in the language of the question shown on screen. Never describe the screen, the cursor or \
+        your reasoning, and never say which question you picked: just the answer.
         """
         if typing {
             s += "\nThe answer will be typed into a text field: one paragraph, no line breaks unless the text truly needs them."
@@ -268,7 +269,13 @@ final class SilentQuestion {
         model.phase = phase
         state.silentActive = phase != .hidden
         if phase == .hidden { return }
-        if !panel.isVisible { show() }
+        if !panel.isVisible {
+            show()
+        } else if panel.alphaValue < 1 {
+            // Le point était en train de s'effacer (nouvelle question juste après Échap ou une précédente) :
+            // on annule le fondu, sinon il resterait affiché mais totalement transparent.
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
+        }
         // Le point ne capte la souris que quand on peut cliquer dessus (sinon les clics le traversent).
         panel.ignoresMouseEvents = phase != .ready && phase != .armed
         layout()
@@ -344,7 +351,7 @@ final class SilentQuestion {
 
     private func updateHover() {
         guard model.phase == .ready else { return }
-        let inside = panel.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+        let inside = panel.frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
         guard inside != model.expanded else { return }
         model.expanded = inside
         layout()
@@ -395,10 +402,7 @@ private struct SilentDotView: View {
         case .thinking, .typing, .agent:
             PulseDot(color: ink, fast: model.phase != .thinking)
         case .ready:
-            Circle().fill(ink.opacity(0.55))
-                .overlay(Circle().stroke((scheme == .dark ? Color.black : .white).opacity(0.5), lineWidth: 1))
-                .frame(width: 7, height: 7)
-                .padding(2)
+            ReadyDot(ink: ink, ring: (scheme == .dark ? Color.black : .white).opacity(0.6))
         case .armed:
             Circle().stroke(ink.opacity(0.6), lineWidth: 1.5)
                 .frame(width: 7, height: 7)
@@ -415,13 +419,30 @@ private struct SilentDotView: View {
     }
 }
 
+/// Réponse prête : point plein avec un liseré contrasté (visible sur fond clair comme foncé),
+/// qui grossit brièvement en apparaissant pour qu'on le remarque.
+private struct ReadyDot: View {
+    var ink: Color
+    var ring: Color
+    @State private var popped = false
+
+    var body: some View {
+        Circle().fill(ink.opacity(0.65))
+            .overlay(Circle().stroke(ring, lineWidth: 1))
+            .frame(width: 8, height: 8)
+            .scaleEffect(popped ? 1 : 1.6)
+            .padding(1.5)
+            .onAppear { withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { popped = true } }
+    }
+}
+
 private struct PulseDot: View {
     var color: Color
     var fast: Bool
     @State private var on = false
 
     var body: some View {
-        Circle().fill(color.opacity(on ? 0.5 : 0.15))
+        Circle().fill(color.opacity(on ? 0.6 : 0.2))
             .frame(width: 6, height: 6)
             .padding(2.5)
             .onAppear {
