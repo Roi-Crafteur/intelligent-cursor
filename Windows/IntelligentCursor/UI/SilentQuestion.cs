@@ -17,7 +17,7 @@ namespace IntelligentCursor;
 /// Seul indice visible : un point de quelques pixels près du curseur, absent des captures et partages d'écran.
 internal sealed class SilentQuestion
 {
-    private enum Phase { Hidden, Thinking, Ready, Armed, Typing, Agent, Done, Failed }
+    private enum Phase { Hidden, Thinking, Ready, Armed, Typing, Agent, Done, Failed, Highlighted }
 
     private readonly AppState state;
     private readonly ClaudeClient client = new();
@@ -30,6 +30,9 @@ internal sealed class SilentQuestion
     private SilentDelivery delivery;
     private int generation;
     private DateTime armedAt;
+    /// Surbrillance : une fenêtre très légère par élément à surligner (pixels physiques).
+    private readonly List<HighlightWindow> highlights = new();
+    private List<Native.RECT> pendingBoxes = new();
 
     private const int LifetimeMs = 180_000;
 
@@ -98,7 +101,18 @@ internal sealed class SilentQuestion
             else if (phase == Phase.Armed) Cancel();
             return;
         }
+        // Surbrillance : le clic (sur l'option surlignée, en général) l'efface.
+        if (phase == Phase.Highlighted) { DismissSoon(); return; }
         if (phase == Phase.Armed && (DateTime.Now - armedAt).TotalMilliseconds > 300) StartTyping();
+    }
+
+    private async void DismissSoon()
+    {
+        int gen = generation;
+        await Task.Delay(350);
+        if (gen != generation) return;
+        generation++;
+        Hide();
     }
 
     // MARK: Question
@@ -107,7 +121,8 @@ internal sealed class SilentQuestion
     {
         var provider = ProviderInfo.Current;
         var text = Context(question, frame);
-        var system = SystemPrompt(Prefs.CustomInstructions, Prefs.Humanize, delivery == SilentDelivery.TypeOnClick);
+        var system = SystemPrompt(Prefs.CustomInstructions, Prefs.Humanize, delivery == SilentDelivery.TypeOnClick,
+            delivery == SilentDelivery.Highlight);
         string raw, modelName;
         if (provider == Provider.Anthropic)
         {
@@ -146,6 +161,8 @@ internal sealed class SilentQuestion
             raw = r.Text;
         }
         if (ct.IsCancellationRequested || gen != generation) return;
+        (var boxes, raw) = ExtractBoxes(raw);
+        pendingBoxes = boxes.Select(b => ScreenRect(b, frame)).ToList();
         var (tagged, _) = Prompts.Parse(raw);
         var (body, final) = Prompts.SplitAnswer(tagged);
         answer = (string.IsNullOrEmpty(final) ? Prompts.Plain(body) : final).Trim();
@@ -162,7 +179,31 @@ internal sealed class SilentQuestion
         return s + "\n\nQuestion: " + question;
     }
 
-    public static string SystemPrompt(string custom, bool humanize, bool typing)
+    /// Rectangles `<box>x1,y1,x2,y2</box>` (pixels de la capture) retirés de la réponse.
+    public static (List<System.Windows.Rect> Boxes, string Text) ExtractBoxes(string raw)
+    {
+        var re = new System.Text.RegularExpressions.Regex(@"<box>\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*</box>");
+        var boxes = new List<System.Windows.Rect>();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (System.Text.RegularExpressions.Match m in re.Matches(raw))
+        {
+            var v = Enumerable.Range(1, 4).Select(i => double.TryParse(m.Groups[i].Value, System.Globalization.NumberStyles.Float, inv, out var d) ? d : double.NaN).ToArray();
+            if (v.Any(double.IsNaN)) continue;
+            var r = new System.Windows.Rect(Math.Min(v[0], v[2]), Math.Min(v[1], v[3]), Math.Abs(v[2] - v[0]), Math.Abs(v[3] - v[1]));
+            if (r.Width >= 2 && r.Height >= 2) boxes.Add(r);
+        }
+        return (boxes.Take(6).ToList(), re.Replace(raw, ""));
+    }
+
+    /// Rectangle de la capture → rectangle écran (pixels physiques), avec une petite marge.
+    private static Native.RECT ScreenRect(System.Windows.Rect r, CapturedFrame frame)
+    {
+        var (x1, y1) = frame.ScreenPoint(r.Left, r.Top);
+        var (x2, y2) = frame.ScreenPoint(r.Right, r.Bottom);
+        return new Native.RECT { Left = Math.Min(x1, x2) - 4, Top = Math.Min(y1, y2) - 3, Right = Math.Max(x1, x2) + 4, Bottom = Math.Max(y1, y2) + 3 };
+    }
+
+    public static string SystemPrompt(string custom, bool humanize, bool typing, bool boxes = false)
     {
         var s = "You see a screenshot of the user's screen. Answer their question about it.\n"
             + "Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, "
@@ -172,6 +213,12 @@ internal sealed class SilentQuestion
             + "your reasoning, and never say which question you picked: just the answer.";
         if (typing) s += "\nThe answer will be typed into a text field: one paragraph, no line breaks unless the text truly needs them.";
         if (humanize) s += "\nWrite like a person, naturally: no em dashes, no lists, no stock phrases.";
+        if (boxes)
+            s += "\n\nThe right answer will be lightly highlighted on the user's screen. After the answer, if it is visible on the "
+                + "screenshot (a multiple-choice option, a checkbox, a word, a cell, a button…), add one tag per element to "
+                + "highlight: <box>x1,y1,x2,y2</box>, the tight bounding box of that element (for an option: its whole label), "
+                + "in screenshot pixels, origin at the top left. Several correct options: one box each. "
+                + "If the answer is not shown on screen, add no box.";
         var c = custom.Trim();
         if (c.Length > 0) s += "\n\nUser's custom instructions:\n" + c;
         return s;
@@ -198,7 +245,33 @@ internal sealed class SilentQuestion
                 SetPhase(Phase.Armed);
                 Expire(LifetimeMs);
                 break;
+            case SilentDelivery.Highlight:
+                var boxes = pendingBoxes;
+                pendingBoxes = new();
+                // Réponse absente de l'écran : le point au survol prend le relais.
+                if (boxes.Count == 0) { delivery = SilentDelivery.Hover; Deliver(); return; }
+                SetPhase(Phase.Highlighted);
+                ShowHighlights(boxes);
+                Expire(LifetimeMs);
+                break;
         }
+    }
+
+    private void ShowHighlights(List<Native.RECT> boxes)
+    {
+        RemoveHighlights();
+        foreach (var r in boxes)
+        {
+            var w = new HighlightWindow();
+            w.ShowAt(r);
+            highlights.Add(w);
+        }
+    }
+
+    private void RemoveHighlights()
+    {
+        foreach (var w in highlights) w.FadeOut();
+        highlights.Clear();
     }
 
     private void CopyAndClose()
@@ -274,6 +347,7 @@ internal sealed class SilentQuestion
             Phase.Ready => SilentDotWindow.DotStyle.Solid,
             Phase.Armed => SilentDotWindow.DotStyle.Ring,
             Phase.Done => SilentDotWindow.DotStyle.Check,
+            Phase.Highlighted => SilentDotWindow.DotStyle.None,
             _ => SilentDotWindow.DotStyle.Cross,
         });
         // Le point ne capte la souris que quand on peut cliquer dessus (sinon les clics le traversent).
@@ -284,6 +358,7 @@ internal sealed class SilentQuestion
     private void Hide()
     {
         StopHoverTracking();
+        RemoveHighlights();
         phase = Phase.Hidden;
         state.SilentActive = false;
         window?.FadeOut();
@@ -336,7 +411,7 @@ internal sealed class SilentQuestion
 /// Le point (quelques pixels) et, au survol, la réponse dans un petit panneau de verre.
 internal sealed class SilentDotWindow : FloatingWindow
 {
-    public enum DotStyle { Pulse, PulseFast, Solid, Ring, Check, Cross }
+    public enum DotStyle { Pulse, PulseFast, Solid, Ring, Check, Cross, None }
 
     private readonly Ellipse dot = new() { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock mark = Theme.Glyph("", 8);
@@ -412,6 +487,9 @@ internal sealed class SilentDotWindow : FloatingWindow
                 dot.Fill = Brushes.Transparent;
                 dot.Stroke = Ink(0.6);
                 dot.StrokeThickness = 1.5;
+                break;
+            case DotStyle.None:
+                dot.Visibility = Visibility.Collapsed;
                 break;
             case DotStyle.Check:
                 dot.Visibility = Visibility.Collapsed;
@@ -507,5 +585,42 @@ internal sealed class SilentDotWindow : FloatingWindow
             card.Visibility = Visibility.Collapsed;
             Hide();
         }
+    }
+}
+
+/// Surbrillance très légère posée sur un élément de l'écran, comme un coup de surligneur à peine visible.
+/// Traversante pour la souris et absente des captures d'écran.
+internal sealed class HighlightWindow : FloatingWindow
+{
+    public HighlightWindow()
+    {
+        var tint = Color.FromRgb(0xFF, 0xD6, 0x33);
+        Content = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Background = new SolidColorBrush(Color.FromArgb((byte)(Theme.Dark ? 0x22 : 0x2E), tint.R, tint.G, tint.B)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x52, tint.R, tint.G, tint.B)),
+            BorderThickness = new Thickness(1),
+        };
+    }
+
+    /// `r` en pixels physiques.
+    public void ShowAt(Native.RECT r)
+    {
+        Opacity = 0;
+        EnsureShown();
+        double s = Scale;
+        Width = Math.Max(4, r.Width / s);
+        Height = Math.Max(4, r.Height / s);
+        UpdateLayout();
+        MoveTo(r.Left, r.Top);
+        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
+    }
+
+    public async void FadeOut()
+    {
+        BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(250)));
+        await Task.Delay(260);
+        Close();
     }
 }

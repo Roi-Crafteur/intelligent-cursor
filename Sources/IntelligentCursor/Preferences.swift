@@ -40,11 +40,14 @@ enum PrefKey {
 
 /// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
 enum SilentDelivery: Int, CaseIterable, Identifiable {
-    case hover = 0, typeOnClick, copy, agent
+    case hover = 0, typeOnClick = 1, copy = 2, agent = 3, highlight = 4
     var id: Int { rawValue }
+    /// Ordre d'affichage dans les réglages.
+    static var allCases: [SilentDelivery] { [.hover, .highlight, .typeOnClick, .copy, .agent] }
     var label: String {
         switch self {
-        case .hover: return "Point au survol"
+        case .hover: return "Survol"
+        case .highlight: return "Surbrillance"
         case .typeOnClick: return "Écrire au clic"
         case .copy: return "Copier"
         case .agent: return "Agent auto"
@@ -53,6 +56,7 @@ enum SilentDelivery: Int, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .hover: return "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier."
+        case .highlight: return "La bonne réponse est très légèrement surlignée à l'écran (option, case, mot…). Le surlignage s'efface au premier clic, avec Échap ou au bout de 3 min. Si la réponse n'apparaît pas à l'écran, c'est le point au survol qui prend le relais."
         case .typeOnClick: return "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe."
         case .copy: return "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint."
         case .agent: return "L'agent fait lui-même ce que demande l'écran (écrire, cocher, sélectionner), sans validation et sans rien envoyer à la fin. Fonctionne avec Claude. Échap l'arrête."

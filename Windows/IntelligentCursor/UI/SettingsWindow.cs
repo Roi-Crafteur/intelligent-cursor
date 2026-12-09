@@ -153,7 +153,8 @@ internal sealed class SettingsWindow : Window
             deliveryNote.Foreground = d == SilentDelivery.Agent ? Theme.Frozen(Theme.Orange) : Theme.SecondaryBrush;
             speedRow.Visibility = d == SilentDelivery.TypeOnClick ? Visibility.Visible : Visibility.Collapsed;
         }
-        var deliverySeg = new Segmented(Enum.GetValues<SilentDelivery>().Select(d => (((int)d).ToString(), d.Label())),
+        SilentDelivery[] deliveryOrder = [SilentDelivery.Hover, SilentDelivery.Highlight, SilentDelivery.TypeOnClick, SilentDelivery.Copy, SilentDelivery.Agent];
+        var deliverySeg = new Segmented(deliveryOrder.Select(d => (((int)d).ToString(), d.Label())),
             ((int)Prefs.SilentDelivery).ToString());
         deliverySeg.Changed += v => { Prefs.Set(PrefKey.SilentDelivery, int.TryParse(v, out var n) ? n : 0); SyncDelivery(); };
         SyncDelivery();

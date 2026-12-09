@@ -29,6 +29,9 @@ final class SilentQuestion {
     private var armedAt = Date.distantPast
     private var agent: AgentRunner?
     private var fadingOut = false
+    /// Surbrillance : un panneau très léger par élément à surligner.
+    private var highlights: [FloatingPanel] = []
+    private var pendingBoxes: [CGRect] = []
     private var fadeGeneration = 0
 
     private static let lifetime: TimeInterval = 180
@@ -97,6 +100,16 @@ final class SilentQuestion {
             if model.phase == .ready { copyAndClose() } else if model.phase == .armed { cancel() }
             return
         }
+        // Surbrillance : le clic (sur l'option surlignée, en général) l'efface.
+        if model.phase == .highlighted {
+            let gen = generation
+            onMain(after: 0.35) { [weak self] in
+                guard let self, gen == self.generation else { return }
+                self.generation += 1
+                self.hide()
+            }
+            return
+        }
         guard model.phase == .armed, Date().timeIntervalSince(armedAt) > 0.3 else { return }
         startTyping()
     }
@@ -106,7 +119,8 @@ final class SilentQuestion {
     private func ask(_ question: String, frame: CapturedFrame, gen: Int) async {
         let provider = Provider.current
         let text = context(question, frame: frame)
-        let system = Self.systemPrompt(custom: Prefs.customInstructions, humanize: Prefs.humanize, typing: delivery == .typeOnClick)
+        let system = Self.systemPrompt(custom: Prefs.customInstructions, humanize: Prefs.humanize, typing: delivery == .typeOnClick,
+                                       boxes: delivery == .highlight)
         var raw = ""
         var modelName = ""
         do {
@@ -138,6 +152,9 @@ final class SilentQuestion {
             return
         }
         guard !Task.isCancelled, gen == generation else { return }
+        let (boxes, rest) = Self.extractBoxes(raw)
+        pendingBoxes = boxes.map { Self.screenRect($0, in: frame) }
+        raw = rest
         let (tagged, _) = Assistant.parse(raw)
         let (display, final) = Assistant.splitAnswer(tagged)
         answer = (final?.isEmpty == false ? final! : Assistant.plain(display)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,7 +171,30 @@ final class SilentQuestion {
         return s + "\n\nQuestion: \(question)"
     }
 
-    static func systemPrompt(custom: String, humanize: Bool, typing: Bool) -> String {
+    /// Rectangles `<box>x1,y1,x2,y2</box>` (pixels de la capture) retirés de la réponse.
+    static func extractBoxes(_ raw: String) -> ([CGRect], String) {
+        let pattern = #"<box>\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*</box>"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return ([], raw) }
+        let ns = raw as NSString
+        var boxes: [CGRect] = []
+        for m in re.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            let v = (1...4).compactMap { Double(ns.substring(with: m.range(at: $0))) }
+            guard v.count == 4 else { continue }
+            let r = CGRect(x: min(v[0], v[2]), y: min(v[1], v[3]), width: abs(v[2] - v[0]), height: abs(v[3] - v[1]))
+            if r.width >= 2, r.height >= 2 { boxes.append(r) }
+        }
+        let rest = re.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        return (Array(boxes.prefix(6)), rest)
+    }
+
+    /// Rectangle de la capture (pixels, origine en haut à gauche) → rectangle écran AppKit, avec une petite marge.
+    private static func screenRect(_ r: CGRect, in frame: CapturedFrame) -> CGRect {
+        let a = frame.screenPoint(forImagePoint: CGPoint(x: r.minX, y: r.minY))
+        let b = frame.screenPoint(forImagePoint: CGPoint(x: r.maxX, y: r.maxY))
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y)).insetBy(dx: -3, dy: -2)
+    }
+
+    static func systemPrompt(custom: String, humanize: Bool, typing: Bool, boxes: Bool = false) -> String {
         var s = """
         You see a screenshot of the user's screen. Answer their question about it.
         Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, \
@@ -165,6 +205,16 @@ final class SilentQuestion {
         """
         if typing {
             s += "\nThe answer will be typed into a text field: one paragraph, no line breaks unless the text truly needs them."
+        }
+        if boxes {
+            s += """
+
+            The right answer will be lightly highlighted on the user's screen. After the answer, if it is visible on the \
+            screenshot (a multiple-choice option, a checkbox, a word, a cell, a button…), add one tag per element to \
+            highlight: <box>x1,y1,x2,y2</box>, the tight bounding box of that element (for an option: its whole label), \
+            in screenshot pixels, origin at the top left. Several correct options: one box each. \
+            If the answer is not shown on screen, add no box.
+            """
         }
         if humanize {
             s += "\nWrite like a person, naturally: no em dashes, no lists, no stock phrases."
@@ -191,9 +241,45 @@ final class SilentQuestion {
             armedAt = Date()
             setPhase(.armed)
             expire(after: Self.lifetime)
+        case .highlight:
+            let boxes = pendingBoxes
+            pendingBoxes = []
+            // Réponse absente de l'écran : le point au survol prend le relais.
+            guard !boxes.isEmpty else { delivery = .hover; deliver(); return }
+            model.answer = answer
+            setPhase(.highlighted)
+            showHighlights(boxes)
+            expire(after: Self.lifetime)
         case .agent:
             break
         }
+    }
+
+    private func showHighlights(_ boxes: [CGRect]) {
+        removeHighlights(animated: false)
+        for r in boxes {
+            let p = FloatingPanel()
+            p.ignoresMouseEvents = true
+            p.level = .floating
+            let host = NSHostingView(rootView: HighlightView())
+            host.sizingOptions = []
+            p.contentView = host
+            p.setFrame(r, display: true)
+            p.alphaValue = 0
+            p.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.3; p.animator().alphaValue = 1 }
+            highlights.append(p)
+        }
+    }
+
+    private func removeHighlights(animated: Bool = true) {
+        let panels = highlights
+        highlights = []
+        guard animated else { panels.forEach { $0.orderOut(nil) }; return }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.25
+            panels.forEach { $0.animator().alphaValue = 0 }
+        }, completionHandler: { panels.forEach { $0.orderOut(nil) } })
     }
 
     private func copyAndClose() {
@@ -312,6 +398,7 @@ final class SilentQuestion {
 
     private func hide() {
         stopHoverTracking()
+        removeHighlights()
         model.phase = .hidden
         model.expanded = false
         state.silentActive = false
@@ -375,7 +462,7 @@ final class SilentQuestion {
 
 @MainActor
 final class SilentDotModel: ObservableObject {
-    enum Phase { case hidden, thinking, ready, armed, typing, agent, done, failed }
+    enum Phase { case hidden, thinking, ready, armed, typing, agent, done, failed, highlighted }
     @Published var phase: Phase = .hidden
     @Published var expanded = false
     @Published var answer = ""
@@ -424,9 +511,20 @@ private struct SilentDotView: View {
         case .failed:
             Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.red.opacity(0.7))
                 .frame(width: 11, height: 11)
-        case .hidden:
+        case .hidden, .highlighted:
             Color.clear.frame(width: 11, height: 11)
         }
+    }
+}
+
+/// Surbrillance très légère, comme un coup de surligneur à peine visible.
+private struct HighlightView: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let tint = Color(red: 1, green: 0.84, blue: 0.2)
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(tint.opacity(scheme == .dark ? 0.13 : 0.18))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(tint.opacity(0.32), lineWidth: 1))
     }
 }
 

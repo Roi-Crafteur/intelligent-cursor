@@ -24,7 +24,7 @@ internal static class PrefKey
 internal enum ModelChoice { Opus, Sonnet, Haiku }
 
 /// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
-internal enum SilentDelivery { Hover, TypeOnClick, Copy, Agent }
+internal enum SilentDelivery { Hover, TypeOnClick, Copy, Agent, Highlight }
 
 /// Vitesse de frappe « humaine » de la question silencieuse.
 internal enum TypingSpeed { Slow, Normal, Fast }
@@ -33,7 +33,8 @@ internal static class SilentDeliveryExt
 {
     public static string Label(this SilentDelivery d) => d switch
     {
-        SilentDelivery.Hover => "Point au survol",
+        SilentDelivery.Hover => "Survol",
+        SilentDelivery.Highlight => "Surbrillance",
         SilentDelivery.TypeOnClick => "Écrire au clic",
         SilentDelivery.Copy => "Copier",
         _ => "Agent auto",
@@ -42,6 +43,7 @@ internal static class SilentDeliveryExt
     public static string Detail(this SilentDelivery d) => d switch
     {
         SilentDelivery.Hover => "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier.",
+        SilentDelivery.Highlight => "La bonne réponse est très légèrement surlignée à l'écran (option, case, mot…). Le surlignage s'efface au premier clic, avec Échap ou au bout de 3 min. Si la réponse n'apparaît pas à l'écran, c'est le point au survol qui prend le relais.",
         SilentDelivery.TypeOnClick => "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe.",
         SilentDelivery.Copy => "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint.",
         _ => "L'agent fait lui-même ce que demande l'écran (écrire, cocher, sélectionner), sans validation et sans rien envoyer à la fin. Fonctionne avec Claude. Échap l'arrête.",
@@ -233,7 +235,7 @@ internal static class Prefs
     public static bool SilentEnabled => GetBool(PrefKey.SilentEnabled);
     public const string SilentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur).";
     public static string SilentQuestion => GetString(PrefKey.SilentQuestion).Trim() is { Length: > 0 } q ? q : SilentDefaultQuestion;
-    public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 3);
+    public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 4);
     public static TypingSpeed SilentTypingSpeed => (TypingSpeed)Math.Clamp(GetInt(PrefKey.SilentTypingSpeed), 0, 2);
 
     /// Limite d'appels à l'API par minute (désactivée par défaut).
