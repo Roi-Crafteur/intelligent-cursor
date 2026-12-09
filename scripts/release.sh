@@ -49,5 +49,7 @@ else
   echo "⚠︎ SDK .NET introuvable : release sans version Windows"
 fi
 
-gh release create "v$VERSION" "${ASSETS[@]}" --title "Intelligent Cursor $VERSION" --notes "$NOTES" ${REPO:+--repo "$REPO"}
+REPO_ARGS=()
+[[ -n "${REPO:-}" ]] && REPO_ARGS=(--repo "$REPO")
+gh release create "v$VERSION" "${ASSETS[@]}" --title "Intelligent Cursor $VERSION" --notes "$NOTES" "${REPO_ARGS[@]}"
 echo "✓ Release v$VERSION publiée"
