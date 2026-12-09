@@ -28,6 +28,8 @@ final class SilentQuestion {
     private var generation = 0
     private var armedAt = Date.distantPast
     private var agent: AgentRunner?
+    private var fadingOut = false
+    private var fadeGeneration = 0
 
     private static let lifetime: TimeInterval = 180
 
@@ -269,12 +271,8 @@ final class SilentQuestion {
         model.phase = phase
         state.silentActive = phase != .hidden
         if phase == .hidden { return }
-        if !panel.isVisible {
+        if !panel.isVisible || fadingOut {
             show()
-        } else if panel.alphaValue < 1 {
-            // Le point était en train de s'effacer (nouvelle question juste après Échap ou une précédente) :
-            // on annule le fondu, sinon il resterait affiché mais totalement transparent.
-            NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
         }
         // Le point ne capte la souris que quand on peut cliquer dessus (sinon les clics le traversent).
         panel.ignoresMouseEvents = phase != .ready && phase != .armed
@@ -282,15 +280,21 @@ final class SilentQuestion {
         DispatchQueue.main.async { [weak self] in self?.layout() }
     }
 
+    /// Fait apparaître le point, y compris s'il était en train de s'effacer : pendant un fondu, `alphaValue`
+    /// renvoie encore la valeur de départ, d'où ce drapeau (sinon le point restait affiché mais transparent).
     private func show() {
-        model.expanded = false
-        let host = NSHostingView(rootView: SilentDotView(model: model)
-            .environment(\.discreetLevel, Prefs.discreet ? Prefs.discreetVisibility : .semiVisible))
-        panel.contentView = host
-        layout()
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = 1 }
+        fadeGeneration += 1
+        fadingOut = false
+        if !panel.isVisible {
+            model.expanded = false
+            let host = NSHostingView(rootView: SilentDotView(model: model)
+                .environment(\.discreetLevel, Prefs.discreet ? Prefs.discreetVisibility : .semiVisible))
+            panel.contentView = host
+            layout()
+            panel.alphaValue = 0
+            panel.orderFrontRegardless()
+        }
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.18; panel.animator().alphaValue = 1 }
     }
 
     /// Le coin haut-gauche du panneau suit le point, juste en bas à droite de l'endroit où était le curseur.
@@ -311,10 +315,17 @@ final class SilentQuestion {
         model.phase = .hidden
         model.expanded = false
         state.silentActive = false
-        guard panel.isVisible else { return }
-        let gen = generation
+        guard panel.isVisible, !fadingOut else { return }
+        fadeGeneration += 1
+        fadingOut = true
+        let fade = fadeGeneration
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 }, completionHandler: {
-            onMainThread { if gen == self.generation, self.model.phase == .hidden { self.panel.orderOut(nil) } }
+            onMainThread {
+                // Une nouvelle question a fait réapparaître le point entre-temps : on le laisse.
+                guard fade == self.fadeGeneration else { return }
+                self.fadingOut = false
+                self.panel.orderOut(nil)
+            }
         })
     }
 
