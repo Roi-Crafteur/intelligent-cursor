@@ -1,0 +1,237 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace IntelligentCursor;
+
+/// Clés des réglages (même noms que sur Mac).
+internal static class PrefKey
+{
+    public const string Model = "model", Effort = "effort", Language = "language", SpeakAnswers = "speakAnswers",
+        Shortcut = "shortcut", VideoMode = "videoMode", Pointing = "pointing", CustomInstructions = "customInstructions",
+        Discreet = "discreet", PrivateMode = "privateMode", AgentMode = "agentMode", AgentConfirm = "agentConfirm",
+        WebSearch = "webSearch", ClickThrough = "clickThrough", UpdateRepo = "updateRepo", AutoUpdate = "autoUpdate",
+        Humanize = "humanize", AutoSendSelection = "autoSendSelection", AgentModel = "agentModel", AgentFast = "agentFast",
+        Bindings = "bindings";
+}
+
+internal enum ModelChoice { Opus, Sonnet, Haiku }
+
+internal static class ModelChoiceExt
+{
+    public static string Id(this ModelChoice m) => m switch
+    {
+        ModelChoice.Opus => "claude-opus-5-5",
+        ModelChoice.Sonnet => "claude-sonnet-5-5",
+        _ => "claude-haiku-5-5",
+    };
+
+    public static string Label(this ModelChoice m) => m switch
+    {
+        ModelChoice.Opus => "Claude Opus 5.5 — le plus intelligent",
+        ModelChoice.Sonnet => "Claude Sonnet 5.5 — équilibré",
+        _ => "Claude Haiku 5.5 — le plus rapide",
+    };
+
+    public static string ShortName(this ModelChoice m) => m switch
+    {
+        ModelChoice.Opus => "Opus 5.5",
+        ModelChoice.Sonnet => "Sonnet 5.5",
+        _ => "Haiku 5.5",
+    };
+
+    public static ModelChoice FromId(string? id) => id switch
+    {
+        "claude-sonnet-5-5" => ModelChoice.Sonnet,
+        "claude-haiku-5-5" => ModelChoice.Haiku,
+        _ => ModelChoice.Opus,
+    };
+}
+
+/// Réglages : %APPDATA%\IntelligentCursor\settings.json. Clé API chiffrée avec DPAPI (liée à ta session Windows).
+internal static class Prefs
+{
+    private static readonly object Gate = new();
+    private static readonly string Dir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IntelligentCursor");
+    private static string FilePath => Path.Combine(Dir, "settings.json");
+    private static string KeyPath => Path.Combine(Dir, "apikey.bin");
+    private static JsonObject data = Load();
+
+    /// Un réglage a changé (nom de la clé).
+    public static event Action<string>? Changed;
+
+    private static readonly Dictionary<string, object> Defaults = new()
+    {
+        [PrefKey.Model] = "claude-opus-5-5",
+        [PrefKey.Effort] = "low",
+        [PrefKey.Language] = "fr-FR",
+        [PrefKey.SpeakAnswers] = false,
+        [PrefKey.VideoMode] = true,
+        [PrefKey.Pointing] = true,
+        [PrefKey.Discreet] = false,
+        [PrefKey.PrivateMode] = false,
+        [PrefKey.AgentMode] = false,
+        [PrefKey.AgentConfirm] = true,
+        [PrefKey.WebSearch] = true,
+        [PrefKey.ClickThrough] = true,
+        [PrefKey.UpdateRepo] = "",
+        [PrefKey.AutoUpdate] = true,
+        [PrefKey.Humanize] = false,
+        [PrefKey.AutoSendSelection] = true,
+        [PrefKey.AgentModel] = "claude-opus-5-5",
+        [PrefKey.AgentFast] = true,
+    };
+
+    private static JsonObject Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath)) is JsonObject o) return o;
+        }
+        catch (Exception e) { Log.Error("Lecture des réglages", e); }
+        return new JsonObject();
+    }
+
+    private static void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            string json;
+            lock (Gate) json = data.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, FilePath, true);
+        }
+        catch (Exception e) { Log.Error("Écriture des réglages", e); }
+    }
+
+    public static bool GetBool(string key)
+    {
+        lock (Gate)
+        {
+            if (data[key] is JsonValue v && v.TryGetValue<bool>(out var b)) return b;
+        }
+        return Defaults.TryGetValue(key, out var d) && d is bool db && db;
+    }
+
+    public static string GetString(string key)
+    {
+        lock (Gate)
+        {
+            if (data[key] is JsonValue v && v.TryGetValue<string>(out var s)) return s;
+        }
+        return Defaults.TryGetValue(key, out var d) && d is string ds ? ds : "";
+    }
+
+    public static JsonNode? GetNode(string key)
+    {
+        lock (Gate) return data[key]?.DeepClone();
+    }
+
+    public static void Set(string key, bool value) => SetNode(key, JsonValue.Create(value));
+    public static void Set(string key, string value) => SetNode(key, JsonValue.Create(value));
+
+    public static void SetNode(string key, JsonNode? value)
+    {
+        lock (Gate)
+        {
+            if (value == null) data.Remove(key); else data[key] = value;
+        }
+        Save();
+        Changed?.Invoke(key);
+    }
+
+    public static void Remove(string key) => SetNode(key, null);
+
+    // MARK: Accès typés
+
+    public static ModelChoice Model => ModelChoiceExt.FromId(GetString(PrefKey.Model));
+    /// Modèle du mode Agent (un petit modèle s'arrête souvent trop tôt sur les tâches longues).
+    public static ModelChoice AgentModel => ModelChoiceExt.FromId(GetString(PrefKey.AgentModel));
+    /// Mode rapide d'Opus 5.5 pour l'agent : sortie jusqu'à 2,5× plus rapide, prix doublé.
+    public static bool AgentFast => GetBool(PrefKey.AgentFast);
+    public static string Effort => GetString(PrefKey.Effort) is { Length: > 0 } e ? e : "low";
+    public static string Language => GetString(PrefKey.Language) is { Length: > 0 } l ? l : "fr-FR";
+    public static bool SpeakAnswers => GetBool(PrefKey.SpeakAnswers);
+    public static bool VideoMode => GetBool(PrefKey.VideoMode);
+    public static bool Pointing => GetBool(PrefKey.Pointing);
+    public static string CustomInstructions => GetString(PrefKey.CustomInstructions);
+    public static bool Discreet { get => GetBool(PrefKey.Discreet); set => Set(PrefKey.Discreet, value); }
+    public static bool PrivateMode { get => GetBool(PrefKey.PrivateMode); set => Set(PrefKey.PrivateMode, value); }
+    public static bool AgentMode { get => GetBool(PrefKey.AgentMode); set => Set(PrefKey.AgentMode, value); }
+    /// Claude peut chercher sur le web et interroger des API publiques gratuites.
+    public static bool WebSearch => GetBool(PrefKey.WebSearch);
+    /// La bulle laisse passer la souris ; Maj pour cliquer.
+    public static bool ClickThrough => GetBool(PrefKey.ClickThrough);
+    /// Dépôt GitHub « propriétaire/nom » dont les Releases fournissent les mises à jour.
+    /// Vide : le dépôt intégré à la compilation (scripts/release.sh le renseigne).
+    public static string UpdateRepo => GetString(PrefKey.UpdateRepo).Trim() is { Length: > 0 } r ? r : BuiltInRepo;
+
+    public static readonly string BuiltInRepo =
+        typeof(Prefs).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "UpdateRepo")?.Value?.Trim() ?? "";
+    public static bool AutoUpdate => GetBool(PrefKey.AutoUpdate);
+    /// Texte surligné au déclenchement → envoyé tout de suite à Claude.
+    public static bool AutoSendSelection => GetBool(PrefKey.AutoSendSelection);
+    public static bool Humanize { get => GetBool(PrefKey.Humanize); set => Set(PrefKey.Humanize, value); }
+    /// false = l'agent agit automatiquement, sans demander.
+    public static bool AgentConfirm { get => GetBool(PrefKey.AgentConfirm); set => Set(PrefKey.AgentConfirm, value); }
+
+    // MARK: Clé API
+
+    private static string? cachedKey;
+
+    /// Clé API : fichier chiffré (DPAPI), puis variable d'environnement ANTHROPIC_API_KEY.
+    public static string? ApiKey
+    {
+        get
+        {
+            cachedKey ??= ReadKey() ?? "";
+            if (cachedKey.Length > 0) return cachedKey;
+            var env = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+            return string.IsNullOrWhiteSpace(env) ? null : env.Trim();
+        }
+    }
+
+    public static void SaveApiKey(string key)
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            if (string.IsNullOrEmpty(key))
+            {
+                if (File.Exists(KeyPath)) File.Delete(KeyPath);
+            }
+            else
+            {
+                var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), Entropy, DataProtectionScope.CurrentUser);
+                File.WriteAllBytes(KeyPath, enc);
+            }
+            cachedKey = key;
+            Changed?.Invoke("apiKey");
+        }
+        catch (Exception e) { Log.Error("Enregistrement de la clé API", e); }
+    }
+
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("app.intelligentcursor.windows");
+
+    private static string? ReadKey()
+    {
+        try
+        {
+            if (!File.Exists(KeyPath)) return null;
+            var raw = ProtectedData.Unprotect(File.ReadAllBytes(KeyPath), Entropy, DataProtectionScope.CurrentUser);
+            return Encoding.UTF8.GetString(raw);
+        }
+        catch (Exception e)
+        {
+            Log.Error("Lecture de la clé API", e);
+            return null;
+        }
+    }
+}

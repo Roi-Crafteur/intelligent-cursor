@@ -1,0 +1,718 @@
+using System.Text.Json.Nodes;
+using System.Windows.Threading;
+
+namespace IntelligentCursor;
+
+/// Orchestration : raccourci → capture(s) d'écran + voix/texte → Claude → bulle + pointeur + voix.
+/// Tout s'exécute sur le thread de l'interface (les `await` y reviennent).
+internal sealed class Assistant
+{
+    public readonly AppState State;
+    public readonly HudWindow Overlay;
+    public readonly PointerController Pointer = new();
+    public Action OpenSettings = () => { };
+
+    private readonly SpeechRecognizer speech = new();
+    private readonly Speaker speaker = new();
+    private readonly ClaudeClient client = new();
+
+    private ScreenTarget? target;
+    private List<Task<CapturedFrame?>> captureTasks = new();
+    private DispatcherTimer? frameTimer;
+    private CancellationTokenSource? streamCts;
+
+    /// Historique de la conversation (ajout seulement), pour les questions de suivi.
+    private readonly List<JsonObject> history = new();
+    private DateTime lastExchange = DateTime.MinValue;
+    private const double FollowUpWindow = 180;
+    private const int MaxTurns = 6;
+
+    private string rawAnswer = "";
+    private Task<string?>? selectionTask;
+    private string? lastSentSelection;
+    private bool tapInFlight;
+    private bool pendingSeparator;
+    /// Conteneur des outils serveur, gardé pour toute la conversation.
+    private string? container;
+    private int pointsHandled;
+    private CapturedFrame? lastFrame;
+    private TaskCompletionSource<Decision>? approval;
+    private int autoHideGeneration;
+
+    public Assistant(AppState state)
+    {
+        State = state;
+        Overlay = new HudWindow(state, new HudActions
+        {
+            Submit = q => SubmitTyped(q),
+            Close = Dismiss,
+            Copy = CopyAnswer,
+            Insert = InsertAnswer,
+            Quick = Quick,
+            NewConversation = NewConversation,
+            ToggleAgent = ToggleAgent,
+            ToggleHumanize = ToggleHumanize,
+            Approve = Approve,
+        });
+        speech.OnPartial = t => State.Transcript = t;
+        speech.OnLevel = l => State.PushLevel(l);
+        speech.Warm(Prefs.Language);
+    }
+
+    private bool HasConversation => !Prefs.PrivateMode && history.Count > 0
+        && (DateTime.Now - lastExchange).TotalSeconds < FollowUpWindow && history.Count < MaxTurns * 2;
+
+    // MARK: - Déclencheurs
+
+    /// Raccourci maintenu : le curseur devient verre, suit la souris, écoute et filme.
+    public async void HoldStarted()
+    {
+        // Pendant une tâche de l'agent, le raccourci ne l'interrompt pas (Échap ou « Arrêter » pour ça).
+        if (State.AgentRunning) return;
+        if (!Preflight()) return;
+        ClaudeClient.WarmUp();
+        Interrupt();
+        Overlay.RememberForeground();
+        State.Reset(Phase.Listening);
+        State.FollowUp = HasConversation;
+        bool allowCopy = !Overlay.IsKey;
+        var sel = SelectionReader.ReadAsync(allowCopy);
+        selectionTask = sel;
+        _ = sel.ContinueWith(t =>
+        {
+            if (State.Phase == Phase.Listening && selectionTask == sel) State.Selection = t.Result;
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+        Overlay.Present(following: true, interactive: false);
+        StartCapturing(Prefs.VideoMode);
+
+        try
+        {
+            await speech.StartAsync(Prefs.Language);
+            if (State.Phase != Phase.Listening) speech.Cancel();
+        }
+        catch (Exception e)
+        {
+            if (State.Phase != Phase.Listening) return;
+            StopCapturing();
+            ShowError(e.Message);
+        }
+    }
+
+    public async void HoldEnded()
+    {
+        if (State.Phase != Phase.Listening) return;
+        StopCapturing();
+        var text = await speech.StopAsync();
+        var sel = selectionTask != null ? await selectionTask : null;
+        if (State.Phase != Phase.Listening) return;
+        State.Selection = sel;
+        if (text.Length == 0)
+        {
+            // Rien entendu : du texte surligné est envoyé tout de suite, sinon la barre de chat s'ouvre.
+            if (!AskSelectionIfAny()) OpenBar();
+        }
+        else Ask(text);
+    }
+
+    public void HoldCancelled()
+    {
+        if (State.Phase != Phase.Listening) return;
+        speech.Cancel();
+        Dismiss();
+    }
+
+    /// Appui bref (ou double appui) : la barre de chat s'ouvre à côté du curseur.
+    public async void Tapped()
+    {
+        if (tapInFlight || State.AgentRunning) return;
+        tapInFlight = true;
+        try
+        {
+            bool bubbleOpen = State.CanType && State.Typed.Length == 0 && State.Phase != Phase.Error;
+            bool allowCopy = !Overlay.IsKey;
+            if (!Overlay.IsKey) Overlay.RememberForeground();
+            var sel = Prefs.AutoSendSelection && !Prefs.AgentMode ? await SelectionReader.ReadAsync(allowCopy) : null;
+            // Bulle ouverte : un nouveau surlignage est envoyé ; sinon le double appui ferme la bulle.
+            if (bubbleOpen && (sel == null || sel == lastSentSelection)) { Dismiss(); return; }
+            OpenFromTap(sel);
+        }
+        finally { tapInFlight = false; }
+    }
+
+    private void OpenFromTap(string? selection)
+    {
+        if (!Preflight()) return;
+        ClaudeClient.WarmUp();
+        Interrupt();
+        State.Reset(Phase.Typing);
+        State.FollowUp = HasConversation;
+        State.Selection = selection;
+        StartCapturing(false);
+        // Du texte est surligné : appel immédiat à Claude, sans prendre le clavier de la page.
+        if (Prefs.AutoSendSelection && !State.AgentArmed && State.Selection != null)
+        {
+            Overlay.Present(following: false, interactive: true, key: false);
+            AskSelectionIfAny();
+            return;
+        }
+        Overlay.Present(following: false, interactive: true, key: true);
+        State.FocusField++;
+    }
+
+    /// Envoie directement le texte surligné. Renvoie false s'il n'y en a pas (ou si l'option est coupée).
+    private bool AskSelectionIfAny()
+    {
+        if (!Prefs.AutoSendSelection || State.AgentArmed || State.Selection is not string sel) return false;
+        var flat = sel.Replace("\r", "").Replace("\n", " ");
+        Log.Info($"Sélection envoyée directement ({sel.Length} caractères)");
+        lastSentSelection = sel;
+        Ask(Prompts.SelectionPrompt, $"« {(flat.Length > 70 ? flat[..70] + "…" : flat)} »", forceQuestion: true);
+        return true;
+    }
+
+    private void OpenBar()
+    {
+        State.Phase = Phase.Typing;
+        Overlay.Open(key: true);
+        State.FocusField++;
+    }
+
+    public void SubmitTyped(string q, string? display = null, bool forceQuestion = false)
+    {
+        if (captureTasks.Count == 0)
+        {
+            // Question de suivi : nouvelle capture de l'écran (la bulle n'y apparaît pas).
+            target = ScreenTarget.UnderMouse();
+            CaptureFrame();
+        }
+        State.Typed = "";
+        Ask(q, display, forceQuestion);
+    }
+
+    /// Raccourci d'action rapide : sur le texte surligné (sinon ce qui est sous le curseur), réponse immédiate.
+    public async void QuickFromHotkey(QuickAction a)
+    {
+        if (tapInFlight || State.AgentRunning) return;
+        tapInFlight = true;
+        try
+        {
+            bool allowCopy = !Overlay.IsKey;
+            if (!Overlay.IsKey) Overlay.RememberForeground();
+            var sel = await SelectionReader.ReadAsync(allowCopy);
+            if (!Preflight()) return;
+            ClaudeClient.WarmUp();
+            Interrupt();
+            State.Reset(Phase.Typing);
+            State.FollowUp = HasConversation;
+            State.Selection = sel;
+            StartCapturing(false);
+            Overlay.Present(following: false, interactive: true, key: false);
+            Quick(a);
+        }
+        finally { tapInFlight = false; }
+    }
+
+    /// Ouvre la barre pour écrire, même si du texte est surligné (il est joint à la question).
+    public async void OpenTypingBar()
+    {
+        if (tapInFlight || State.AgentRunning) return;
+        tapInFlight = true;
+        try
+        {
+            bool allowCopy = !Overlay.IsKey;
+            if (!Overlay.IsKey) Overlay.RememberForeground();
+            var sel = await SelectionReader.ReadAsync(allowCopy);
+            if (!Preflight()) return;
+            ClaudeClient.WarmUp();
+            Interrupt();
+            State.Reset(Phase.Typing);
+            State.FollowUp = HasConversation;
+            State.Selection = sel;
+            StartCapturing(false);
+            Overlay.Present(following: false, interactive: true, key: true);
+            State.FocusField++;
+        }
+        finally { tapInFlight = false; }
+    }
+
+    /// Action rapide (Traduire, Résumer…) : jamais exécutée par l'agent.
+    public void Quick(QuickAction a) => SubmitTyped(a.Prompt(State.Selection != null), a.Title(), forceQuestion: true);
+
+    /// Entrée : valide l'action de l'agent en attente. Renvoie true si elle a été consommée.
+    public bool ReturnKey()
+    {
+        if (State.PendingApproval == null) return false;
+        Approve(Decision.Allow);
+        return true;
+    }
+
+    /// Le bouton Agent de la barre n'arme l'agent que pour cette bulle (rien n'est enregistré).
+    public void ToggleAgent()
+    {
+        State.AgentArmed = !State.AgentArmed;
+        State.FocusField++;
+    }
+
+    /// Option Humanize : enregistrée, s'applique dès la prochaine question.
+    public void ToggleHumanize()
+    {
+        Prefs.Humanize = !Prefs.Humanize;
+        State.Humanize = Prefs.Humanize;
+        State.FocusField++;
+    }
+
+    public void Approve(Decision d)
+    {
+        if (d == Decision.Always)
+        {
+            Prefs.AgentConfirm = false;
+            State.AgentAuto = true;
+        }
+        var a = approval;
+        approval = null;
+        a?.TrySetResult(d);
+    }
+
+    /// Renvoie true si l'Échap a servi à fermer l'interface.
+    public bool Escape()
+    {
+        if (State.Phase == Phase.Idle) return false;
+        Dismiss();
+        return true;
+    }
+
+    public void OutsideClick(int x, int y)
+    {
+        if (!State.Phase.IsOpen() || State.IsStreaming || State.AgentRunning || State.Phase == Phase.Thinking || !Overlay.IsMeasured) return;
+        if (!Overlay.Contains(x, y)) Dismiss();
+    }
+
+    public void Dismiss()
+    {
+        Interrupt();
+        speech.Cancel();
+        StopCapturing();
+        captureTasks.Clear();
+        State.Phase = Phase.Idle;
+        Overlay.Hide();
+    }
+
+    public void NewConversation()
+    {
+        history.Clear();
+        container = null;
+        lastExchange = DateTime.MinValue;
+        State.FollowUp = false;
+        Dismiss();
+    }
+
+    // MARK: - Capture
+
+    private bool Preflight()
+    {
+        if (Prefs.ApiKey == null)
+        {
+            Log.Error("Pas de clé API");
+            OpenSettings();
+            return false;
+        }
+        return true;
+    }
+
+    private void StartCapturing(bool video)
+    {
+        target = ScreenTarget.UnderMouse();
+        captureTasks = new();
+        CaptureFrame();
+        if (!video) return;
+        // Mode « vidéo » : une image toutes les 1,5 s tant que le raccourci est maintenu (4 max).
+        frameTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        frameTimer.Tick += (_, _) => { if (captureTasks.Count < 4) CaptureFrame(); };
+        frameTimer.Start();
+    }
+
+    private void StopCapturing()
+    {
+        frameTimer?.Stop();
+        frameTimer = null;
+    }
+
+    private void CaptureFrame()
+    {
+        if (target is not ScreenTarget t) return;
+        var task = Task.Run<CapturedFrame?>(() =>
+        {
+            try { return ScreenCapturer.Capture(t); }
+            catch (Exception e) { Log.Error("Capture d'écran", e); return null; }
+        });
+        captureTasks.Add(task);
+        State.FrameCount = captureTasks.Count;
+    }
+
+    // MARK: - Question → Claude
+
+    private async void Ask(string question, string? display = null, bool forceQuestion = false)
+    {
+        if (State.AgentArmed && !forceQuestion) { RunAgent(question); return; }
+        if (Prefs.ApiKey is not string apiKey) { OpenSettings(); return; }
+        StopCapturing();
+        State.Question = display ?? question;
+        State.FinalAnswer = null;
+        State.Activity = null;
+        State.Answer = "";
+        State.Note = null;
+        State.Phase = Phase.Thinking;
+        State.IsStreaming = true;
+        var model = Prefs.Model;
+        State.ModelName = model.ShortName();
+        Overlay.Open(key: false);
+        // Question envoyée : la bulle rend le clavier à l'app (la page retrouve le focus)
+        // et redevient traversante pour la souris. Maj-clic sur la barre pour une question de suivi.
+        Overlay.ReleaseKey();
+        Pointer.Hide();
+        speaker.Reset();
+        rawAnswer = "";
+        pendingSeparator = false;
+        pointsHandled = 0;
+
+        var tasks = captureTasks;
+        captureTasks = new();
+        var cts = new CancellationTokenSource();
+        streamCts = cts;
+        var ct = cts.Token;
+        try
+        {
+            var frames = new List<CapturedFrame>();
+            foreach (var t in tasks) if (await t is CapturedFrame f) frames.Add(f);
+            if (ct.IsCancellationRequested) return;
+            if (frames.Count == 0)
+            {
+                ShowError("Impossible de capturer l'écran.");
+                return;
+            }
+            lastFrame = frames[^1];
+            State.FrameCount = frames.Count;
+
+            if (!HasConversation) { history.Clear(); container = null; }
+            var userMessage = new JsonObject { ["role"] = "user", ["content"] = Content(question, frames) };
+            // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
+            var turn = new List<JsonObject> { userMessage };
+            bool web = Prefs.WebSearch;
+            var system = Prompts.SystemPrompt(Prefs.CustomInstructions, web, State.Humanize);
+
+            ClaudeClient.Result result;
+            int rounds = 0;
+            while (true)
+            {
+                rounds++;
+                pendingSeparator = true;
+                result = await client.StreamAsync(apiKey, model, Prefs.Effort, system, history.Concat(turn).ToList(),
+                    web ? WebTools.Definitions() : null, ct, Receive, BlockStarted, container);
+                if (ct.IsCancellationRequested) return;
+                container = result.Container ?? container;
+                var blocks = Cleaned(result.Content);
+                var uses = blocks.Where(b => ClaudeClient.Str(b["type"]) == "tool_use").ToList();
+                // Recherche serveur interrompue : on renvoie la réponse telle quelle, le serveur reprend.
+                if (result.StopReason == "pause_turn" && rounds < 8)
+                {
+                    turn.Add(Message("assistant", blocks));
+                    continue;
+                }
+                // Appel d'une API publique : exécuté ici, puis on relance.
+                if (result.StopReason == "tool_use" && uses.Count > 0 && rounds < 8)
+                {
+                    turn.Add(Message("assistant", blocks));
+                    turn.Add(new JsonObject { ["role"] = "user", ["content"] = await RunTools(result.Content, ct) });
+                    continue;
+                }
+                if (blocks.Count > 0) turn.Add(Message("assistant", blocks));
+                break;
+            }
+            State.Activity = null;
+            Finish(result, turn);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (ct.IsCancellationRequested) return;
+            Log.Error("Question", e);
+            ShowError(e is ClaudeException ? e.Message : $"Connexion impossible : {e.Message}");
+        }
+    }
+
+    private static JsonObject Message(string role, List<JsonObject> blocks) =>
+        new() { ["role"] = role, ["content"] = new JsonArray(blocks.Select(b => (JsonNode)b.DeepClone()).ToArray()) };
+
+    /// Blocs de réponse à renvoyer dans l'historique : champs internes et blocs texte vides retirés.
+    private static List<JsonObject> Cleaned(List<JsonObject> content) =>
+        content.Select(AgentRunner.Clean)
+            .Where(b => !(ClaudeClient.Str(b["type"]) == "text" && string.IsNullOrEmpty(ClaudeClient.Str(b["text"]))))
+            .ToList();
+
+    private static async Task<JsonArray> RunTools(List<JsonObject> content, CancellationToken ct)
+    {
+        var results = new JsonArray();
+        foreach (var use in content.Where(b => ClaudeClient.Str(b["type"]) == "tool_use"))
+        {
+            var id = ClaudeClient.Str(use["id"]) ?? "";
+            string text;
+            bool isError;
+            if (use["_invalid"] is JsonValue) (text, isError) = ("Error: the tool input was not valid JSON.", true);
+            else if (ClaudeClient.Str(use["name"]) == "free_api")
+                (text, isError) = await WebTools.RunFreeApi(use["input"] as JsonObject ?? new JsonObject(), ct);
+            else (text, isError) = ("Error: unknown tool.", true);
+            Log.Info($"Outil free_api → {(isError ? "erreur" : "ok")}");
+            results.Add(new JsonObject { ["type"] = "tool_result", ["tool_use_id"] = id, ["content"] = text, ["is_error"] = isError });
+        }
+        return results;
+    }
+
+    private void BlockStarted(JsonObject block)
+    {
+        if (WebTools.Activity(block) is string a)
+        {
+            State.Activity = a;
+            if (State.Phase == Phase.Answering && State.Answer.Length == 0 && State.FinalAnswer == null) State.Phase = Phase.Thinking;
+        }
+        else if (ClaudeClient.Str(block["type"]) == "text") State.Activity = null;
+    }
+
+    private JsonArray Content(string question, List<CapturedFrame> frames)
+    {
+        var blocks = new JsonArray();
+        var start = frames[0].CapturedAt;
+        for (int i = 0; i < frames.Count; i++)
+        {
+            var f = frames[i];
+            if (frames.Count > 1)
+            {
+                var dt = (f.CapturedAt - start).TotalSeconds;
+                blocks.Add(new JsonObject { ["type"] = "text", ["text"] = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Screenshot {i + 1}/{frames.Count} (t=+{dt:0.0}s)") });
+            }
+            blocks.Add(new JsonObject
+            {
+                ["type"] = "image",
+                ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = "image/jpeg", ["data"] = Convert.ToBase64String(f.Jpeg) },
+            });
+        }
+        var last = frames[^1];
+        var context = $"Last screenshot size: {last.Width}x{last.Height} px.";
+        if (last.CursorInImage is { } c)
+            context += $" The user's mouse cursor is at ({c.X}, {c.Y}) in it — \"this\", \"here\" or \"ça\" usually refers to what is under or near the cursor.";
+        if (!Prefs.Pointing) context += " Pointing is disabled: do not output point tags.";
+        if (State.Selection is string sel)
+            context += $"\n\nText currently selected by the user in the frontmost app (\"this\", \"ça\" refers to it):\n<selected_text>\n{sel}\n</selected_text>";
+        blocks.Add(new JsonObject { ["type"] = "text", ["text"] = $"{context}\n\nQuestion: {question}" });
+        return blocks;
+    }
+
+    private void Receive(string delta)
+    {
+        if (State.Phase is not (Phase.Thinking or Phase.Answering)) return;
+        if (pendingSeparator)
+        {
+            pendingSeparator = false;
+            if (rawAnswer.Length > 0 && !rawAnswer.EndsWith('\n')) rawAnswer += "\n\n";
+        }
+        rawAnswer += delta;
+        if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+        State.Activity = null;
+        var (tagged, points) = Prompts.Parse(rawAnswer);
+        var (display, final) = Prompts.SplitAnswer(tagged);
+        State.Answer = display;
+        State.FinalAnswer = final;
+        State.PointCount = points.Count;
+
+        if (Prefs.Pointing && lastFrame is CapturedFrame frame && points.Count > pointsHandled)
+        {
+            foreach (var p in points.Skip(pointsHandled))
+            {
+                var (x, y) = frame.ScreenPoint(p.X, p.Y);
+                Pointer.Enqueue(x, y, State.Discreet ? "" : p.Label);
+            }
+            pointsHandled = points.Count;
+        }
+        if (Speaks) speaker.Update(Prompts.Spoken(display, final), Prefs.Language, false);
+    }
+
+    private void Finish(ClaudeClient.Result result, List<JsonObject> turn)
+    {
+        State.IsStreaming = false;
+        if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+        if (Speaks) speaker.Update(Prompts.Spoken(State.Answer, State.FinalAnswer), Prefs.Language, true);
+        ScheduleAutoHide();
+
+        if (result.StopReason == "refusal")
+        {
+            State.Note = "Claude a refusé de répondre à cette demande.";
+            if (State.Answer.Length == 0 && State.FinalAnswer == null) State.Answer = "Je ne peux pas aider avec ça.";
+            return;
+        }
+        if (result.Model is string used && !used.StartsWith(Prefs.Model.Id()))
+            State.Note = $"Réponse fournie par {used} (modèle de repli).";
+        // On garde les réponses telles quelles (blocs de réflexion et résultats d'outils compris).
+        if (turn.Count <= 1 || ClaudeClient.Str(turn[^1]["role"]) != "assistant") return;
+        Record("question", State.FrameCount, lastFrame?.Jpeg);
+        if (State.PrivateMode) return;
+        history.AddRange(turn);
+        lastExchange = DateTime.Now;
+    }
+
+    private void ShowError(string message)
+    {
+        StopCapturing();
+        State.Fail(message);
+        if (Overlay.IsVisible) Overlay.Open(key: false);
+        else Overlay.Present(following: false, interactive: true);
+    }
+
+    private bool Speaks => Prefs.SpeakAnswers && !State.Discreet;
+
+    /// Historique local, sauf en mode privé.
+    private void Record(string kind, int captures, byte[]? screenshot)
+    {
+        if (State.PrivateMode || State.Question.Length == 0) return;
+        var answer = string.Join("\n\n", new[] { State.FinalAnswer, State.Answer }.Where(s => !string.IsNullOrEmpty(s)));
+        var entry = new HistoryEntry { Kind = kind, Question = State.Question, Answer = answer, Model = State.ModelName, Captures = captures };
+        HistoryStore.Shared.Add(entry, screenshot);
+    }
+
+    /// Mode discret : la réponse s'efface seule après quelques secondes (sauf si la souris est dessus).
+    private async void ScheduleAutoHide()
+    {
+        if (!State.Discreet) return;
+        int gen = ++autoHideGeneration;
+        await Task.Delay(10_000);
+        if (gen != autoHideGeneration || State.Phase != Phase.Answering || State.IsStreaming || State.AgentRunning) return;
+        var p = Native.Cursor;
+        if (Overlay.Contains(p.X, p.Y) || State.Typed.Length > 0) ScheduleAutoHide();
+        else Dismiss();
+    }
+
+    // MARK: - Mode Agent
+
+    private async void RunAgent(string task)
+    {
+        if (Prefs.ApiKey is not string apiKey) { OpenSettings(); return; }
+        Log.Info($"Agent : nouvelle tâche ({(Prefs.AgentConfirm ? "avec validation" : "AUTOMATIQUE")})");
+        StopCapturing();
+        State.Question = task;
+        State.Answer = "";
+        State.Note = null;
+        State.Phase = Phase.Thinking;
+        State.IsStreaming = true;
+        State.IsAgentTask = true;
+        State.AgentRunning = true;
+        State.ClearSteps();
+        State.Narration = "";
+        var model = Prefs.AgentModel;
+        State.ModelName = model.ShortName();
+        Overlay.Open(key: false);
+        Overlay.ReleaseKey();      // le clavier doit revenir à l'app où l'agent va travailler
+        Pointer.Hide();
+        speaker.Reset();
+
+        var tasks = captureTasks;
+        captureTasks = new();
+        var tgt = target ?? ScreenTarget.UnderMouse();
+        var cts = new CancellationTokenSource();
+        streamCts = cts;
+        var ct = cts.Token;
+        try
+        {
+            var frames = new List<CapturedFrame>();
+            foreach (var t in tasks) if (await t is CapturedFrame f) frames.Add(f);
+            if (ct.IsCancellationRequested) return;
+            if (frames.Count == 0)
+            {
+                State.AgentRunning = false;
+                ShowError("Impossible de capturer l'écran.");
+                return;
+            }
+            var first = frames[^1];
+            State.AgentAuto = !Prefs.AgentConfirm;
+            var runner = new AgentRunner(tgt, first, Prefs.AgentConfirm)
+            {
+                OnStep = step =>
+                {
+                    if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+                    State.AddStep(step);
+                },
+                OnNarration = text =>
+                {
+                    if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+                    var lastLine = text.Split('\n').LastOrDefault(l => l.Trim().Length > 0) ?? text;
+                    State.Narration = lastLine.Trim();
+                },
+                Approve = RequestApproval,
+                SetPassThrough = on => Overlay.PassThrough = on,
+            };
+            // L'agent a besoin d'un minimum de réflexion pour agir correctement.
+            var effort = Prefs.Effort == "low" ? "medium" : Prefs.Effort;
+            var outcome = await runner.Run(task, apiKey, model, effort, Prefs.CustomInstructions, Prefs.AgentFast, ct);
+            if (ct.IsCancellationRequested) return;
+            Log.Info($"Agent : terminé ({outcome.Actions} actions{(outcome.Refused ? ", refus" : "")})");
+            State.AgentRunning = false;
+            State.IsStreaming = false;
+            State.Phase = Phase.Answering;
+            State.Narration = "";
+            State.Answer = outcome.Summary.Length == 0 ? "C'est fait." : outcome.Summary;
+            if (outcome.Refused) State.Note = "Claude a refusé d'effectuer cette tâche.";
+            Record("agent", outcome.Actions, first.Jpeg);
+            ScheduleAutoHide();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (ct.IsCancellationRequested) return;
+            Log.Error("Agent", e);
+            State.AgentRunning = false;
+            ShowError(e is ClaudeException ? e.Message : $"L'agent s'est arrêté : {e.Message}");
+        }
+    }
+
+    private async Task<Decision> RequestApproval(string description, (int X, int Y)? point)
+    {
+        if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+        State.PendingApproval = description;
+        if (point is { } p) { Pointer.Hide(); Pointer.Enqueue(p.X, p.Y, ""); }
+        var tcs = new TaskCompletionSource<Decision>(TaskCreationOptions.RunContinuationsAsynchronously);
+        approval = tcs;
+        var decision = await tcs.Task;
+        State.PendingApproval = null;
+        Pointer.Hide();
+        return decision;
+    }
+
+    private void Interrupt()
+    {
+        Approve(Decision.Stop);
+        State.AgentRunning = false;
+        Overlay.PassThrough = false;
+        streamCts?.Cancel();
+        streamCts = null;
+        speaker.Reset();
+        Pointer.Hide();
+    }
+
+    /// Texte à copier ou insérer : la réponse pure si Claude l'a balisée, sinon toute la réponse sans Markdown.
+    private string ReusableText => State.FinalAnswer is { Length: > 0 } f ? f : Prompts.Plain(State.Answer);
+
+    public void CopyAnswer()
+    {
+        var text = ReusableText;
+        if (text.Length == 0) return;
+        if (ClipboardHelper.SetText(text)) State.CopyFlash++;
+    }
+
+    /// Colle la réponse dans le champ actif de l'app au premier plan (remplace la sélection s'il y en a une).
+    public async void InsertAnswer()
+    {
+        var text = ReusableText;
+        if (text.Length == 0) return;
+        Overlay.ReleaseKey();
+        Dismiss();
+        await Task.Delay(150);
+        await Paster.Paste(text);
+    }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>Intelligent Cursor</string>
+    <key>CFBundleDisplayName</key><string>Intelligent Cursor</string>
+    <key>CFBundleIdentifier</key><string>app.intelligentcursor.mac</string>
+    <key>CFBundleExecutable</key><string>IntelligentCursor</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Intelligent Cursor écoute ta question pendant que tu maintiens la touche ⌘.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Intelligent Cursor transcrit ta question vocale en texte.</string>
+</dict>
+</plist>

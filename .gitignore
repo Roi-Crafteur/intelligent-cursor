@@ -1,0 +1,8 @@
+.build/
+build/
+*.app
+.DS_Store
+.swiftpm/
+Windows/IntelligentCursor/bin/
+Windows/IntelligentCursor/obj/
+Windows/*.exe
