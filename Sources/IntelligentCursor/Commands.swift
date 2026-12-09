@@ -6,6 +6,7 @@ enum CommandScope: Hashable, Sendable {
     case bubble     // la bulle est visible
     case approval   // l'agent attend ta validation
     case agent      // une tâche de l'agent est en cours, en pause, ou peut être relancée
+    case silent     // la question silencieuse est activée dans les réglages
     case global     // partout
 }
 
@@ -17,6 +18,8 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
     case approveAction, pauseAgent, stopAgent
     // Actions rapides (texte surligné, sinon ce qui est sous le curseur)
     case quickTranslate, quickSummarize, quickExplain, quickCorrect, quickHumanize
+    // Question silencieuse
+    case silentAsk
     // Ouvrir
     case openBar, openHistory, openSettings
     // Modes
@@ -28,6 +31,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case answer = "Réponse affichée"
         case agent = "Mode Agent"
         case quick = "Actions rapides"
+        case silent = "Question silencieuse"
         case open = "Ouvrir"
         case modes = "Modes"
         var id: String { rawValue }
@@ -36,6 +40,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
             case .answer: return "Actifs seulement quand une réponse est affichée (Fermer : dès que la bulle est visible ; arrête aussi l'agent)."
             case .agent: return "Autoriser : quand l'agent attend ta validation. Pause / reprise : pendant une tâche (en pause, écris une précision dans la bulle avant de reprendre) ; après une tâche terminée ou arrêtée, la relance avec toute la conversation. Arrêter : garde la conversation pour la relancer."
             case .quick: return "Partout : sur le texte surligné, sinon sur ce qui est sous le curseur. La réponse arrive tout de suite."
+            case .silent: return "Seulement si la question silencieuse est activée (Réglages › Discrétion) : envoie l'écran avec ta question préenregistrée, sans ouvrir de bulle. Échap annule."
             case .open: return "Partout."
             case .modes: return "Partout : active ou coupe le mode."
             }
@@ -47,6 +52,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .copyAnswer, .insertAnswer, .newConversation, .closeBubble: return .answer
         case .approveAction, .pauseAgent, .stopAgent: return .agent
         case .quickTranslate, .quickSummarize, .quickExplain, .quickCorrect, .quickHumanize: return .quick
+        case .silentAsk: return .silent
         case .openBar, .openHistory, .openSettings: return .open
         case .toggleHumanize, .toggleDiscreet, .togglePrivate, .toggleAgentMode: return .modes
         }
@@ -58,6 +64,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .closeBubble: return .bubble
         case .approveAction: return .approval
         case .pauseAgent, .stopAgent: return .agent
+        case .silentAsk: return .silent
         default: return .global
         }
     }
@@ -76,6 +83,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .quickExplain: return "Expliquer"
         case .quickCorrect: return "Corriger"
         case .quickHumanize: return "Humaniser"
+        case .silentAsk: return "Poser la question silencieuse"
         case .openBar: return "Écrire une question"
         case .openHistory: return "Historique"
         case .openSettings: return "Réglages"
@@ -100,6 +108,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .quickExplain: return "lightbulb"
         case .quickCorrect: return "checkmark.seal"
         case .quickHumanize: return "scribble"
+        case .silentAsk: return "circle.dotted"
         case .openBar: return "text.cursor"
         case .openHistory: return "clock.arrow.circlepath"
         case .openSettings: return "gearshape"
@@ -136,6 +145,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .quickExplain: return .linked(14, "E")
         case .quickCorrect: return .linked(5, "G")
         case .quickHumanize: return .linked(4, "H")
+        case .silentAsk: return .linked(2, "D")
         default: return .none
         }
     }

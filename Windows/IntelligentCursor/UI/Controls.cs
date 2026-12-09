@@ -297,6 +297,8 @@ internal class PillButton : SmoothBorder
     public Action? Click;
     private Brush normal;
     private readonly Brush hover;
+    /// Survol en voile par-dessus le fond (boutons en verre, dont le fond est géré ailleurs).
+    public bool HoverAsOverlay { get; set; }
 
     public PillButton(UIElement content, Action click, Brush? background = null, Brush? hoverBackground = null, Thickness? padding = null)
     {
@@ -308,8 +310,8 @@ internal class PillButton : SmoothBorder
         CornerRadius = new CornerRadius(100);
         Padding = padding ?? new Thickness(11, 6, 11, 6);
         Cursor = Cursors.Hand;
-        MouseEnter += (_, _) => Background = hover;
-        MouseLeave += (_, _) => Background = normal;
+        MouseEnter += (_, _) => { if (HoverAsOverlay) Overlay = hover; else Background = hover; };
+        MouseLeave += (_, _) => { if (HoverAsOverlay) Overlay = null; else Background = normal; };
         MouseLeftButtonUp += (_, e) => { e.Handled = true; Click?.Invoke(); };
     }
 

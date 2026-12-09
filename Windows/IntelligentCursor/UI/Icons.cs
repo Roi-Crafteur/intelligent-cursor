@@ -14,5 +14,5 @@ internal static class Icons
         Download = "", Drag = "", Quote = "", Hand = "", Speaker = "",
         AppLaunch = "\uE8A7", TaskView = "\uE7C4", Terminal = "\uE756",
         Attach = "\uE723", Folder = "\uE8B7", Photo = "\uEB9F", Document = "\uE8A5",
-        Pause = "\uE769", Play = "\uE768", Stop = "\uE71A", Clipboard = "\uE77F";
+        Pause = "\uE769", Play = "\uE768", Stop = "\uE71A", Clipboard = "\uE77F", Dot = "\uE7C8";
 }

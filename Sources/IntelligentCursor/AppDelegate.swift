@@ -6,6 +6,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let state = AppState()
     private var assistant: Assistant!
+    private var silent: SilentQuestion!
     private let hotkeys = HotkeyMonitor()
     private var statusItem: NSStatusItem!
     private var settingsWindow: NSWindow?
@@ -25,29 +26,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Prefs.agentMode = false
         assistant = Assistant(state: state)
         assistant.openSettings = { [weak self] in self?.showSettings() }
+        silent = SilentQuestion(state: state)
 
         hotkeys.onHoldStart = { [weak self] in self?.assistant.holdStarted() }
         hotkeys.onHoldEnd = { [weak self] in self?.assistant.holdEnded() }
         hotkeys.onHoldCancel = { [weak self] in self?.assistant.holdCancelled() }
         hotkeys.onTap = { [weak self] in self?.assistant.tapped() }
-        hotkeys.onMouseDown = { [weak self] p in self?.assistant.outsideClick(p) }
+        hotkeys.onMouseDown = { [weak self] p in
+            self?.silent.mouseDown(p)
+            self?.assistant.outsideClick(p)
+        }
         hotkeys.onCommand = { [weak self] c in self?.perform(c) }
         // Contextes actifs : une commande n'est interceptée que si elle a un sens à cet instant
         // (Fermer quand la bulle est visible, Copier quand une réponse est affichée…).
-        Publishers.CombineLatest4(state.$phase, state.$isStreaming, state.$answer, state.$finalAnswer)
-            .combineLatest(state.$pendingApproval,
-                           Publishers.CombineLatest3(state.$agentRunning, state.$agentPaused, state.$agentCanResume))
-            .sink { [hotkeys] values, approval, agent in
-                let (phase, streaming, answer, final) = values
-                let (running, paused, canResume) = agent
-                var scopes: Set<CommandScope> = [.global]
-                if phase != .idle { scopes.insert(.bubble) }
-                if phase == .answering && !streaming && (!answer.isEmpty || final != nil) { scopes.insert(.answer) }
-                if approval != nil { scopes.insert(.approval) }
-                if running || paused || (canResume && phase != .idle) { scopes.insert(.agent) }
-                hotkeys.scopes = scopes
-            }
+        // Recalculés après chaque changement d'état (les @Published émettent avant d'être modifiés)
+        // ou de réglage (la question silencieuse n'est interceptée que si elle est activée).
+        state.objectWillChange.map { _ in () }
+            .merge(with: NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.updateScopes() }
             .store(in: &subscriptions)
+        updateScopes()
 
         setupMainMenu()
         setupStatusItem()
@@ -182,13 +181,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Exécute une commande clavier (Réglages › Commandes).
+    private func updateScopes() {
+        let s = state
+        var scopes: Set<CommandScope> = [.global]
+        if s.phase != .idle || s.silentActive { scopes.insert(.bubble) }
+        if s.phase == .answering && !s.isStreaming && (!s.answer.isEmpty || s.finalAnswer != nil) { scopes.insert(.answer) }
+        if s.pendingApproval != nil { scopes.insert(.approval) }
+        if s.agentRunning || s.agentPaused || (s.agentCanResume && s.phase != .idle) { scopes.insert(.agent) }
+        if Prefs.silentEnabled { scopes.insert(.silent) } else if silent?.isActive == true { silent.cancel() }
+        if hotkeys.scopes != scopes { hotkeys.scopes = scopes }
+    }
+
     private func perform(_ c: Command) {
         log.notice("Commande : \(c.rawValue, privacy: .public)")
         switch c {
         case .copyAnswer: assistant.copyAnswer()
         case .insertAnswer: assistant.insertAnswer()
         case .newConversation: assistant.newConversation()
-        case .closeBubble: _ = assistant.escape()
+        case .closeBubble: if !silent.cancel() { _ = assistant.escape() }
+        case .silentAsk: silent.trigger()
         case .approveAction: _ = assistant.returnKey()
         case .pauseAgent: assistant.pauseOrResumeAgent()
         case .stopAgent: assistant.stopAgent()

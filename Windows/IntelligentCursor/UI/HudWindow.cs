@@ -55,15 +55,18 @@ internal sealed class HudWindow : Window
     private bool copied;
     private int copiedGeneration;
 
-    // Verre « caméléon » du mode discret (voir Backdrop).
-    private bool excludedFromCapture;
-    private BitmapSource? backdrop;
-    private bool backdropBusy, backdropDirty;
-    private long lastBackdrop;
-    private readonly Dictionary<Border, Rect> backdropRects = new();
-    private static readonly Brush NormalFill = Theme.GlassFill, NormalStroke = Theme.GlassStroke;
+    // Verre vivant (voir Backdrop) : dépoli en mode normal, clair en mode discret.
+    private readonly LiveGlass glass;
+    private static readonly Brush NormalStroke = Theme.GlassStroke;
     private static readonly Brush DiscreetStroke = Theme.Frozen(Theme.Dark ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
-    private static readonly Brush DiscreetFallback = Backdrop.Fallback(Theme.Dark);
+    private static readonly Brush FaintStroke = Theme.Frozen(Theme.Dark ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x10, 0x00, 0x00, 0x00));
+    /// Mode discret invisible : pas de panneau, un halo de la couleur opposée garde le texte lisible.
+    private static readonly System.Windows.Media.Effects.DropShadowEffect Halo = new()
+    {
+        Color = Theme.Dark ? Colors.Black : Colors.White, BlurRadius = 7, ShadowDepth = 0, Opacity = 0.95,
+        RenderingBias = System.Windows.Media.Effects.RenderingBias.Quality,
+    };
+    private int appliedLevel = int.MinValue;
 
     // Éléments
     private readonly Grid root;
@@ -265,10 +268,11 @@ internal sealed class HudWindow : Window
         {
             var qa = a;
             var content = Theme.Row(6, Theme.Glyph(a.Symbol(), 11.5, Theme.PrimaryBrush), Theme.Text(a.Title(), 12, FontWeights.Medium));
-            var btn = new PillButton(content, () => actions.Quick(qa), Theme.GlassFill, Theme.Frozen(Theme.Dark ? Color.FromArgb(0xF0, 0x34, 0x34, 0x3C) : Colors.White))
+            var btn = new PillButton(content, () => actions.Quick(qa), Theme.GlassFill, Theme.Fill(0.08))
             {
                 BorderBrush = Theme.GlassStroke,
                 BorderThickness = new Thickness(1),
+                HoverAsOverlay = true,   // le fond est le verre ; le survol l'éclaire par-dessus
             };
             btn.SetShadow(0.08, 12, 3);
             quickButtons.Add(btn);
@@ -433,6 +437,7 @@ internal sealed class HudWindow : Window
 
         attachRow.Orientation = Orientation.Horizontal;
         column = new Stack(Orientation.Vertical, 10, bar, pill, attachRow, cmdHint, quickRow, card);
+        glass = new LiveGlass(this, GlassPanels);
         root = new Grid { Margin = new Thickness(Inset) };
         root.Children.Add(column);
         Content = root;
@@ -542,7 +547,8 @@ internal sealed class HudWindow : Window
         Native.SetExStyle(hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, Native.WS_EX_APPWINDOW);
         transparent = true;
         // Invisible des captures d'écran (les nôtres comprises) : Claude voit ce qu'il y a dessous.
-        excludedFromCapture = Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+        bool excludedFromCapture = Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+        glass.Attach(hwnd, excludedFromCapture);
         if (!excludedFromCapture)
             Log.Info("Exclusion des captures indisponible (Windows 10 2004 ou plus récent requis)");
     }
@@ -582,8 +588,9 @@ internal sealed class HudWindow : Window
         if (!IsVisible) Show();
         SetTransparent(true);
         Layout();
-        // Mode discret : le fond sous la bulle est capturé tout de suite (pas de flash d'un fond uni).
-        if (state.Discreet) CaptureBackdropNow();
+        // Le fond sous la bulle est capturé tout de suite (pas de flash d'un fond uni).
+        glass.Level = Prefs.GlassLevel;
+        glass.CaptureNow();
         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0, Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
         if (key) MakeKey();
         timer.Start();
@@ -665,81 +672,39 @@ internal sealed class HudWindow : Window
         if (interactive && state.BubbleClickable != clickable) state.BubbleClickable = clickable;
         bool wantsMouse = interactive && !passThrough && clickable && Contains(m.X, m.Y);
         SetTransparent(!wantsMouse);
-        if (state.Discreet) TickBackdrop();
+        // Visibilité changée dans les réglages pendant que la bulle est affichée : style mis à jour.
+        if (Prefs.GlassLevel != appliedLevel) QueueUpdate();
+        glass.Level = Prefs.GlassLevel;
+        glass.Tick();
     }
 
-    // MARK: - Verre caméléon (mode discret)
+    // MARK: - Verre
 
-    private IEnumerable<Border> GlassPanels() => new Border[] { pill, bar, card }.Concat(attachRow.Children.OfType<Border>());
+    private IEnumerable<Border> GlassPanels() =>
+        new Border[] { pill, bar, card, cmdHint, selectionCapsule }.Concat(quickButtons).Concat(attachRow.Children.OfType<Border>());
 
-    /// Style des panneaux : verre normal (fond clair translucide, ombre) ou discret (fond capturé, sans ombre).
+    /// Style des panneaux : verre dépoli avec ombre (normal) ; en mode discret, selon la visibilité choisie :
+    /// verre dépoli sans ombre, verre clair, voile à peine perceptible, ou rien (texte avec halo).
     private void ApplyGlass(bool discreet)
     {
+        int level = discreet ? Prefs.DiscreetVisibility : -1;
+        appliedLevel = level;
+        var stroke = level switch { -1 or 3 => NormalStroke, 2 => DiscreetStroke, 1 => FaintStroke, _ => Brushes.Transparent };
         foreach (var p in GlassPanels())
         {
-            bool chip = p.Parent == attachRow;
             if (p is SmoothBorder sb)
             {
-                if (discreet || chip) sb.SetShadow(0);
-                else sb.SetShadow(0.16, 30, 8);
+                if (discreet) sb.SetShadow(0);
+                else if (p == pill || p == bar || p == card) sb.SetShadow(0.16, 30, 8);
+                else if (p is PillButton) sb.SetShadow(0.08, 12, 3);
+                else sb.SetShadow(0);
             }
-            var stroke = discreet ? DiscreetStroke : NormalStroke;
             if (p.BorderBrush != stroke) p.BorderBrush = stroke;
-            if (!discreet && p.Background != NormalFill) p.Background = NormalFill;
         }
-        if (discreet) UpdateBackdropBrushes();
-        else backdropRects.Clear();
-    }
-
-    /// Recapture régulière (le contenu dessous change : défilement, vidéo…), et tout de suite après un déplacement.
-    private void TickBackdrop()
-    {
-        if (!excludedFromCapture) { UpdateBackdropBrushes(); return; }
-        long now = Environment.TickCount64;
-        if (!backdropBusy && (now - lastBackdrop > (backdropDirty ? 80 : 350)))
-        {
-            backdropBusy = true;
-            backdropDirty = false;
-            lastBackdrop = now;
-            if (!Native.GetWindowRect(hwnd, out var r)) { backdropBusy = false; return; }
-            bool dark = Theme.Dark;
-            Task.Run(() => Backdrop.Capture(r, dark)).ContinueWith(t =>
-            {
-                backdropBusy = false;
-                if (t.IsCompletedSuccessfully && t.Result is BitmapSource img && state.Discreet) { backdrop = img; backdropRects.Clear(); }
-            }, TaskScheduler.FromCurrentSynchronizationContext());
-        }
-        UpdateBackdropBrushes();
-    }
-
-    private void CaptureBackdropNow()
-    {
-        if (!excludedFromCapture || hwnd == 0 || !Native.GetWindowRect(hwnd, out var r)) return;
-        if (Backdrop.Capture(r, Theme.Dark) is BitmapSource img) { backdrop = img; backdropRects.Clear(); }
-        lastBackdrop = Environment.TickCount64;
-        backdropDirty = false;
-    }
-
-    /// Place l'image capturée sous chaque panneau, alignée sur l'écran (y compris pendant les animations d'échelle).
-    private void UpdateBackdropBrushes()
-    {
-        foreach (var p in GlassPanels())
-        {
-            if (p.Visibility != Visibility.Visible) continue;
-            if (backdrop == null || !excludedFromCapture)
-            {
-                if (p.Background != DiscreetFallback) p.Background = DiscreetFallback;
-                continue;
-            }
-            Rect r;
-            try { r = TransformToDescendant(p)?.TransformBounds(new Rect(0, 0, W, H)) ?? Rect.Empty; }
-            catch (InvalidOperationException) { continue; }
-            if (r.IsEmpty) continue;
-            if (backdropRects.TryGetValue(p, out var old) && Math.Abs(old.X - r.X) < 0.25 && Math.Abs(old.Y - r.Y) < 0.25
-                && Math.Abs(old.Width - r.Width) < 0.25 && Math.Abs(old.Height - r.Height) < 0.25) continue;
-            backdropRects[p] = r;
-            p.Background = Backdrop.Brush(backdrop, r);
-        }
+        var effect = level == 0 ? Halo : null;
+        if (column.Effect != effect) column.Effect = effect;
+        glass.Level = level;
+        glass.Place();
     }
 
     private void SetTransparent(bool on)
@@ -764,7 +729,7 @@ internal sealed class HudWindow : Window
         int x = (int)Math.Round(left ? a.X + p - w : a.X - p);
         int y = (int)Math.Round(up ? a.Y + p - h : a.Y - p);
         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-        backdropDirty = true;
+        glass.Invalidate();
     }
 
     private void FocusField()

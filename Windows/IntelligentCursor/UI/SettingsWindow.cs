@@ -105,13 +105,73 @@ internal sealed class SettingsWindow : Window
     private FrameworkElement General()
     {
         var col = new Stack(Orientation.Vertical, 0);
+        // Visibilité en mode discret (4 niveaux).
+        string[] visDetails =
+        [
+            "Aucun fond : seulement le texte, avec un léger halo pour rester lisible.",
+            "Un voile à peine perceptible derrière le texte.",
+            "Verre clair qui prend la couleur de ce qu'il y a dessous.",
+            "Verre dépoli, comme hors du mode discret, sans ombre.",
+        ];
+        var visNote = Theme.Text(visDetails[Prefs.DiscreetVisibility], 11.5, brush: Theme.SecondaryBrush, wrap: true);
+        var visSeg = new Segmented([("0", "Invisible"), ("1", "Semi-invisible"), ("2", "Semi-visible"), ("3", "Visible")],
+            Prefs.DiscreetVisibility.ToString());
+        visSeg.Changed += v =>
+        {
+            Prefs.DiscreetVisibility = int.TryParse(v, out var n) ? n : 2;
+            visNote.Text = visDetails[Prefs.DiscreetVisibility];
+        };
+        var visRow = Theme.Column(6, Form.Row(Theme.Text("Visibilité en mode discret", 13), visSeg), visNote);
+
         col.Children.Add(Form.Section("Modes", null,
             Form.ModeToggle(Icons.Eye, "Mode discret", "Bulle réduite en verre transparent qui prend la couleur de ce qu'il y a dessous, sans animation ni voix. La réponse s'efface seule après 10 s.", PrefKey.Discreet),
+            visRow,
             Form.ModeToggle(Icons.EyeOff, "Mode privé", "Rien n'est enregistré : ni historique, ni mémoire de conversation.", PrefKey.PrivateMode),
             Form.ModeToggle(Icons.TextCursor, "Envoi immédiat du texte surligné", "Si du texte est surligné quand tu appelles l'app (double appui, ou maintien sans parler), il part tout de suite à Claude, sans rien écrire.", PrefKey.AutoSendSelection),
             Form.ModeToggle(Icons.Attach, "Joindre la sélection de l'Explorateur", "Si des fichiers ou un dossier sont sélectionnés dans l'Explorateur (ou sur le Bureau) quand tu appelles l'app, ils sont joints à ta question. Tu peux aussi glisser des fichiers sur la bulle.", PrefKey.AttachExplorerSelection),
             Form.ModeToggle(Icons.Agent, "Bulle traversante", "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens Maj pour cliquer sur la bulle.", PrefKey.ClickThrough),
             Form.ModeToggle(Icons.Globe, "Recherche web et API gratuites", "Pour l'actualité, la météo, les cours, Wikipédia… Claude ne cherche que si l'écran ne suffit pas (~0,01 $ par recherche web, API publiques gratuites).", PrefKey.WebSearch)));
+
+        // Question silencieuse (désactivée par défaut)
+        var silentQuestion = new TextBox
+        {
+            Text = Prefs.GetString(PrefKey.SilentQuestion),
+            AcceptsReturn = false,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 30,
+        };
+        silentQuestion.TextChanged += (_, _) => Prefs.Set(PrefKey.SilentQuestion, silentQuestion.Text);
+        var deliveryNote = Theme.Text("", 11.5, wrap: true);
+        var speedSeg = new Segmented(Enum.GetValues<TypingSpeed>().Select(t => (((int)t).ToString(), t.Label())),
+            ((int)Prefs.SilentTypingSpeed).ToString());
+        speedSeg.Changed += v => Prefs.Set(PrefKey.SilentTypingSpeed, int.TryParse(v, out var n) ? n : 1);
+        var speedRow = Form.Row(Theme.Text("Vitesse de frappe", 13), speedSeg);
+        void SyncDelivery()
+        {
+            var d = Prefs.SilentDelivery;
+            deliveryNote.Text = d.Detail();
+            deliveryNote.Foreground = d == SilentDelivery.Agent ? Theme.Frozen(Theme.Orange) : Theme.SecondaryBrush;
+            speedRow.Visibility = d == SilentDelivery.TypeOnClick ? Visibility.Visible : Visibility.Collapsed;
+        }
+        var deliverySeg = new Segmented(Enum.GetValues<SilentDelivery>().Select(d => (((int)d).ToString(), d.Label())),
+            ((int)Prefs.SilentDelivery).ToString());
+        deliverySeg.Changed += v => { Prefs.Set(PrefKey.SilentDelivery, int.TryParse(v, out var n) ? n : 0); SyncDelivery(); };
+        SyncDelivery();
+        var silentOptions = Theme.Column(10,
+            Form.Row(Theme.Text("Raccourci", 13),
+                Theme.Text(Command.SilentAsk.ShortcutLabel() ?? "Aucun (Réglages › Commandes)", 13, brush: Theme.SecondaryBrush)),
+            Theme.Column(4, Theme.Text("Question envoyée", 13), Form.Placeholder(silentQuestion, Prefs.SilentDefaultQuestion)),
+            Theme.Column(6, Form.Row(Theme.Text("La réponse", 13), deliverySeg), deliveryNote),
+            speedRow);
+        silentOptions.Margin = new Thickness(36, 0, 0, 0);
+        void SyncSilent(bool on) => silentOptions.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        SyncSilent(Prefs.SilentEnabled);
+        col.Children.Add(Form.Section("Question silencieuse",
+            "Désactivée par défaut. Le point : il pulse pendant la réflexion, devient plein quand la réponse est prête (cercle vide : clique dans un champ pour l'écrire), puis s'efface. Échap annule tout. Il n'apparaît pas dans les captures ni les partages d'écran. Le raccourci se change dans Réglages › Commandes.",
+            Form.ModeToggle(Icons.Dot, "Question silencieuse",
+                "Un raccourci envoie ton écran avec une question préenregistrée, sans ouvrir de bulle. Seul un point de quelques pixels apparaît près du curseur.",
+                PrefKey.SilentEnabled, SyncSilent),
+            silentOptions));
 
         // Mémoire des conversations
         int[] dayChoices = [0, 1, 2, 3, 5, 7, 10, 14, 30];

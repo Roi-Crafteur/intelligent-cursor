@@ -15,10 +15,52 @@ internal static class PrefKey
         WebSearch = "webSearch", ClickThrough = "clickThrough", UpdateRepo = "updateRepo", AutoUpdate = "autoUpdate",
         Humanize = "humanize", AutoSendSelection = "autoSendSelection", AgentModel = "agentModel", AgentFast = "agentFast", AttachExplorerSelection = "attachExplorerSelection",
         Bindings = "bindings", HistoryContextDays = "historyContextDays",
-        RateLimitEnabled = "rateLimitEnabled", RateLimitPerMinute = "rateLimitPerMinute";
+        RateLimitEnabled = "rateLimitEnabled", RateLimitPerMinute = "rateLimitPerMinute", DiscreetVisibility = "discreetVisibility",
+        SilentEnabled = "silentEnabled", SilentQuestion = "silentQuestion", SilentDelivery = "silentDelivery",
+        SilentTypingSpeed = "silentTypingSpeed";
 }
 
 internal enum ModelChoice { Opus, Sonnet, Haiku }
+
+/// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
+internal enum SilentDelivery { Hover, TypeOnClick, Copy, Agent }
+
+/// Vitesse de frappe « humaine » de la question silencieuse.
+internal enum TypingSpeed { Slow, Normal, Fast }
+
+internal static class SilentDeliveryExt
+{
+    public static string Label(this SilentDelivery d) => d switch
+    {
+        SilentDelivery.Hover => "Point au survol",
+        SilentDelivery.TypeOnClick => "Écrire au clic",
+        SilentDelivery.Copy => "Copier",
+        _ => "Agent auto",
+    };
+
+    public static string Detail(this SilentDelivery d) => d switch
+    {
+        SilentDelivery.Hover => "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier.",
+        SilentDelivery.TypeOnClick => "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe.",
+        SilentDelivery.Copy => "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint.",
+        _ => "L'agent fait lui-même ce que demande l'écran (écrire, cocher, sélectionner), sans validation et sans rien envoyer à la fin. Fonctionne avec Claude. Échap l'arrête.",
+    };
+
+    public static string Label(this TypingSpeed t) => t switch
+    {
+        TypingSpeed.Slow => "Lente",
+        TypingSpeed.Normal => "Normale",
+        _ => "Rapide",
+    };
+
+    /// Délai moyen entre deux caractères, en millisecondes.
+    public static double MeanDelay(this TypingSpeed t) => t switch
+    {
+        TypingSpeed.Slow => 210,
+        TypingSpeed.Normal => 120,
+        _ => 65,
+    };
+}
 
 internal static class ModelChoiceExt
 {
@@ -88,6 +130,11 @@ internal static class Prefs
         [PrefKey.HistoryContextDays] = 5,
         [PrefKey.RateLimitEnabled] = false,
         [PrefKey.RateLimitPerMinute] = 10,
+        [PrefKey.DiscreetVisibility] = 2,
+        [PrefKey.SilentEnabled] = false,
+        [PrefKey.SilentQuestion] = "",
+        [PrefKey.SilentDelivery] = 0,
+        [PrefKey.SilentTypingSpeed] = 1,
     };
 
     private static JsonObject Load()
@@ -169,6 +216,22 @@ internal static class Prefs
     public static ModelChoice AgentModel => ModelChoiceExt.FromId(GetString(PrefKey.AgentModel));
     /// Mode rapide d'Opus 5.5 pour l'agent : sortie jusqu'à 2,5× plus rapide, prix doublé.
     public static bool AgentFast => GetBool(PrefKey.AgentFast);
+    /// Visibilité de la bulle en mode discret : 0 invisible, 1 semi-invisible, 2 semi-visible, 3 visible.
+    public static int DiscreetVisibility
+    {
+        get => Math.Clamp(GetInt(PrefKey.DiscreetVisibility), 0, 3);
+        set => Set(PrefKey.DiscreetVisibility, Math.Clamp(value, 0, 3));
+    }
+    /// Niveau de verre actuel : -1 hors mode discret, sinon DiscreetVisibility.
+    public static int GlassLevel => Discreet ? DiscreetVisibility : -1;
+
+    /// Question silencieuse (désactivée par défaut).
+    public static bool SilentEnabled => GetBool(PrefKey.SilentEnabled);
+    public const string SilentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur).";
+    public static string SilentQuestion => GetString(PrefKey.SilentQuestion).Trim() is { Length: > 0 } q ? q : SilentDefaultQuestion;
+    public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 3);
+    public static TypingSpeed SilentTypingSpeed => (TypingSpeed)Math.Clamp(GetInt(PrefKey.SilentTypingSpeed), 0, 2);
+
     /// Limite d'appels à l'API par minute (désactivée par défaut).
     public static bool RateLimitEnabled => GetBool(PrefKey.RateLimitEnabled);
     public static int RateLimitPerMinute

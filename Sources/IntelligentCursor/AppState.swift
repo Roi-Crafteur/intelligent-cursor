@@ -42,6 +42,8 @@ final class AppState: ObservableObject {
 
     // Modes (relus à chaque ouverture).
     @Published var discreet = false
+    /// Une question silencieuse est en cours (son point est affiché).
+    @Published var silentActive = false
     @Published var privateMode = false
     @Published var humanize = false
 

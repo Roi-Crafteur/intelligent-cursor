@@ -64,62 +64,105 @@ struct Waveform: View {
 }
 
 /// Texte « en train de réfléchir » avec un reflet qui défile.
+/// Dégradé appliqué directement au texte (pas de masque : le verre dessous n'est pas recalculé hors écran).
 struct ShimmerText: View {
     var text: String
 
     var body: some View {
-        TimelineView(.animation) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
-            let phase = CGFloat((t * 0.7).truncatingRemainder(dividingBy: 1))
+            let p = (t * 0.7).truncatingRemainder(dividingBy: 1) * 1.6 - 0.3   // -0.3 … 1.3
+            let base = Color.primary.opacity(0.5), light = Color.primary.opacity(0.95)
             Text(text)
                 .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .overlay(
-                    LinearGradient(colors: [.clear, .white.opacity(0.9), .clear],
-                                   startPoint: UnitPoint(x: phase * 2 - 0.6, y: 0.5),
-                                   endPoint: UnitPoint(x: phase * 2 - 0.1, y: 0.5))
-                        .mask(Text(text).font(.system(size: 13.5, weight: .medium)))
-                )
+                .foregroundStyle(LinearGradient(stops: [
+                    .init(color: base, location: 0),
+                    .init(color: base, location: min(max(p - 0.18, 0), 1)),
+                    .init(color: light, location: min(max(p, 0), 1)),
+                    .init(color: base, location: min(max(p + 0.18, 0), 1)),
+                    .init(color: base, location: 1),
+                ], startPoint: .leading, endPoint: .trailing))
         }
     }
 }
 
-/// Mode discret : verre le plus transparent possible (il prend la couleur de ce qu'il y a dessous).
-private struct DiscreetGlassKey: EnvironmentKey { static let defaultValue = false }
+/// Petit indicateur d'activité dessiné en SwiftUI (le ProgressView d'AppKit abîme le verre qui l'entoure).
+struct Spinner: View {
+    var size: CGFloat = 14
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+            let angle = (ctx.date.timeIntervalSinceReferenceDate * 360).truncatingRemainder(dividingBy: 360)
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .rotationEffect(.degrees(angle))
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+/// Mode discret : niveau de visibilité (nil hors mode discret).
+private struct DiscreetLevelKey: EnvironmentKey { static let defaultValue: DiscreetVisibility? = nil }
 
 extension EnvironmentValues {
-    var discreetGlass: Bool {
-        get { self[DiscreetGlassKey.self] }
-        set { self[DiscreetGlassKey.self] = newValue }
+    var discreetLevel: DiscreetVisibility? {
+        get { self[DiscreetLevelKey.self] }
+        set { self[DiscreetLevelKey.self] = newValue }
     }
 }
 
 /// Verre : Liquid Glass sur macOS 26 (avec morphing entre formes), matériau translucide avant.
-/// En mode discret : verre « clair » (sans dépoli opaque), sans ombre ni liseré marqué.
+/// En mode discret, selon la visibilité choisie : verre dépoli sans ombre, verre clair, simple voile, ou rien
+/// (le texte garde alors un halo pour rester lisible).
 struct GlassModifier<S: Shape>: ViewModifier {
     var shape: S
     var id: String?
     var ns: Namespace.ID?
     var shadow: Bool
-    @Environment(\.discreetGlass) private var discreet
+    @Environment(\.discreetLevel) private var level
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
+        switch level {
+        case .invisible?:
+            halo(content).contentShape(shape)
+        case .semiInvisible?:
+            halo(content)
+                .background(shape.fill(.ultraThinMaterial.opacity(0.22)))
+                .overlay(shape.stroke(Color.primary.opacity(0.06), lineWidth: 0.5))
+                .contentShape(shape)
+        case .semiVisible?:
+            glass(content, clear: true, shadowOpacity: 0)
+        case .visible?:
+            glass(content, clear: false, shadowOpacity: 0)
+        case nil:
+            glass(content, clear: false, shadowOpacity: shadow ? 0.16 : 0)
+        }
+    }
+
+    @ViewBuilder
+    private func glass(_ content: Content, clear: Bool, shadowOpacity: Double) -> some View {
         if #available(macOS 26.0, *) {
-            let glassed = content.glassEffect(discreet ? .clear : .regular, in: shape)
+            let glassed = content.glassEffect(clear ? .clear : .regular, in: shape)
             Group {
                 if let id, let ns { glassed.glassEffectID(id, in: ns) } else { glassed }
             }
-            .shadow(color: .black.opacity(shadow && !discreet ? 0.16 : 0), radius: 16, y: 6)
-        } else if discreet {
-            content
-                .background(.ultraThinMaterial.opacity(0.55), in: shape)
-                .overlay(shape.stroke(.white.opacity(0.12), lineWidth: 0.6))
+            .shadow(color: .black.opacity(shadowOpacity), radius: 16, y: 6)
         } else {
             content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.stroke(.white.opacity(0.2), lineWidth: 0.8))
-                .shadow(color: .black.opacity(shadow ? 0.22 : 0), radius: 16, y: 6)
+                .background(clear ? AnyShapeStyle(.ultraThinMaterial.opacity(0.55)) : AnyShapeStyle(.ultraThinMaterial), in: shape)
+                .overlay(shape.stroke(.white.opacity(clear ? 0.12 : 0.2), lineWidth: clear ? 0.6 : 0.8))
+                .shadow(color: .black.opacity(shadowOpacity * 1.4), radius: 16, y: 6)
         }
+    }
+
+    /// Halo de la couleur opposée au texte : lisible sur n'importe quel fond, sans panneau.
+    private func halo(_ content: Content) -> some View {
+        let c: Color = scheme == .dark ? .black : .white
+        return content
+            .shadow(color: c.opacity(0.85), radius: 1.2)
+            .shadow(color: c.opacity(0.55), radius: 4)
     }
 }
 

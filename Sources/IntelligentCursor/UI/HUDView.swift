@@ -42,6 +42,7 @@ struct HUDView: View {
     var actions: HUDActions
     var onContentRect: (CGRect) -> Void
     @Namespace private var ns
+    @AppStorage(PrefKey.discreetVisibility) private var visibility = DiscreetVisibility.semiVisible.rawValue
 
     private var hAlign: HorizontalAlignment { state.growsLeft ? .trailing : .leading }
     private var vAlign: VerticalAlignment { state.growsUp ? .bottom : .top }
@@ -51,7 +52,9 @@ struct HUDView: View {
     }
 
     var body: some View {
-        GlassGroup(spacing: 18) {
+        // Écart de fusion plus petit que l'écart entre la barre et la carte : chaque panneau garde sa forme
+        // (sinon ils fondent en une seule goutte qui se déforme à chaque changement de taille de la carte).
+        GlassGroup(spacing: 2) {
             VStack(alignment: hAlign, spacing: state.discreet ? 6 : 10) {
                 if state.growsUp {
                     card
@@ -68,7 +71,7 @@ struct HUDView: View {
             }
             .padding(cursorGap)
         }
-        .environment(\.discreetGlass, state.discreet)
+        .environment(\.discreetLevel, state.discreet ? (DiscreetVisibility(rawValue: visibility) ?? .semiVisible) : nil)
         .padding(OverlayController.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
         .coordinateSpace(name: "hud")
@@ -274,8 +277,7 @@ struct ChatBar: View {
                 agentToggle
                 sendButton
             } else {
-                ProgressView()
-                    .controlSize(.small)
+                Spinner(size: state.discreet ? 12 : 14)
                     .frame(width: 26, height: 26)
             }
         }

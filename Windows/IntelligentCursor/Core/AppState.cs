@@ -82,6 +82,9 @@ internal sealed class AppState
     // Modes (relus à chaque ouverture).
     private bool discreet;
     public bool Discreet { get => discreet; set => Set(ref discreet, value); }
+    /// Une question silencieuse est en cours (son point est affiché).
+    private bool silentActive;
+    public bool SilentActive { get => silentActive; set => Set(ref silentActive, value); }
     private bool privateMode;
     public bool PrivateMode { get => privateMode; set => Set(ref privateMode, value); }
     private bool humanize;

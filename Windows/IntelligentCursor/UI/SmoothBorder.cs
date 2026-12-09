@@ -17,6 +17,14 @@ internal class SmoothBorder : Border
     public double Smoothing { get; set; } = 0.6;
     public bool ClipContent { get; set; }
 
+    /// Voile dessiné par-dessus le fond (survol d'un bouton en verre : le verre reste visible dessous).
+    public Brush? Overlay
+    {
+        get => overlay;
+        set { if (overlay == value) return; overlay = value; InvalidateVisual(); }
+    }
+    private Brush? overlay;
+
     private double shadowOpacity, shadowBlur, shadowDepth;
     private readonly ShadowVisual ambient = new(), contact = new();
     private readonly DrawingVisual surface = new();
@@ -90,6 +98,7 @@ internal class SmoothBorder : Border
             if (size.Width > 0 && size.Height > 0)
             {
                 if (Background != null) c.DrawGeometry(Background, null, Squircle(rect, radius, Smoothing));
+                if (overlay != null) c.DrawGeometry(overlay, null, Squircle(rect, radius, Smoothing));
                 double t = BorderThickness.Left;
                 if (BorderBrush != null && t > 0)
                 {

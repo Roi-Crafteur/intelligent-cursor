@@ -13,6 +13,8 @@ namespace IntelligentCursor;
 internal class FloatingWindow : Window
 {
     protected nint Hwnd;
+    /// Invisible des captures d'écran (Windows 10 2004 ou plus récent).
+    protected bool ExcludedFromCapture;
 
     public FloatingWindow()
     {
@@ -31,7 +33,7 @@ internal class FloatingWindow : Window
         {
             Hwnd = new WindowInteropHelper(this).Handle;
             Native.SetExStyle(Hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, Native.WS_EX_APPWINDOW);
-            Native.SetWindowDisplayAffinity(Hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
+            ExcludedFromCapture = Native.SetWindowDisplayAffinity(Hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
         };
     }
 
@@ -250,6 +252,7 @@ internal static class Toast
         window.Opacity = 0;
         window.EnsureShown();
         window.PlaceNearCursor();
+        window.CaptureGlass();
         window.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)));
         await Task.Delay(milliseconds);
         if (gen != generation) return;
@@ -263,6 +266,7 @@ internal static class Toast
         private readonly TextBlock glyph = Theme.Glyph("", 12.5, Theme.PrimaryBrush);
         private readonly TextBlock text = Theme.Text("", 12.5, FontWeights.SemiBold, wrap: true);
         private readonly SmoothBorder pill;
+        private readonly LiveGlass glass;
 
         public ToastWindow()
         {
@@ -270,6 +274,17 @@ internal static class Toast
             text.MaxWidth = 340;
             pill = Theme.Glass(Theme.Row(7, glyph, text), 100, shadow: true, padding: new Thickness(13, 8, 13, 8));
             Content = new Border { Padding = new Thickness(10), Child = pill };
+            glass = new LiveGlass(this, () => [pill]);
+        }
+
+        /// Verre comme la bulle : ce qu'il y a dessous, flouté (clair en mode discret).
+        public void CaptureGlass()
+        {
+            glass.Attach(Hwnd, ExcludedFromCapture);
+            // Les messages restent un minimum visibles, même en mode discret invisible.
+            glass.Level = Prefs.Discreet ? Math.Max(1, Prefs.DiscreetVisibility) : -1;
+            if (Prefs.Discreet) pill.SetShadow(0); else pill.SetShadow(0.16, 30, 8);
+            glass.CaptureNow();
         }
 
         public void Set(string t, string symbol)

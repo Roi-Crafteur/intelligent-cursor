@@ -28,6 +28,76 @@ enum PrefKey {
     static let historyContextDays = "historyContextDays"
     static let rateLimitEnabled = "rateLimitEnabled"
     static let rateLimitPerMinute = "rateLimitPerMinute"
+    static let discreetVisibility = "discreetVisibility"
+    static let silentEnabled = "silentEnabled"
+    static let silentQuestion = "silentQuestion"
+    static let silentDelivery = "silentDelivery"
+    static let silentTypingSpeed = "silentTypingSpeed"
+}
+
+/// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
+enum SilentDelivery: Int, CaseIterable, Identifiable {
+    case hover = 0, typeOnClick, copy, agent
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .hover: return "Point au survol"
+        case .typeOnClick: return "Écrire au clic"
+        case .copy: return "Copier"
+        case .agent: return "Agent auto"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .hover: return "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier."
+        case .typeOnClick: return "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe."
+        case .copy: return "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint."
+        case .agent: return "L'agent fait lui-même ce que demande l'écran (écrire, cocher, sélectionner), sans validation et sans rien envoyer à la fin. Fonctionne avec Claude. Échap l'arrête."
+        }
+    }
+}
+
+/// Vitesse de frappe « humaine » de la question silencieuse.
+enum TypingSpeed: Int, CaseIterable, Identifiable {
+    case slow = 0, normal, fast
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .slow: return "Lente"
+        case .normal: return "Normale"
+        case .fast: return "Rapide"
+        }
+    }
+    /// Délai moyen entre deux caractères, en millisecondes.
+    var meanDelay: Double {
+        switch self {
+        case .slow: return 210
+        case .normal: return 120
+        case .fast: return 65
+        }
+    }
+}
+
+/// Visibilité de la bulle en mode discret (uniquement en mode discret).
+enum DiscreetVisibility: Int, CaseIterable, Identifiable {
+    case invisible = 0, semiInvisible, semiVisible, visible
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .invisible: return "Invisible"
+        case .semiInvisible: return "Semi-invisible"
+        case .semiVisible: return "Semi-visible"
+        case .visible: return "Visible"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .invisible: return "Aucun fond : seulement le texte, avec un léger halo pour rester lisible."
+        case .semiInvisible: return "Un voile à peine perceptible derrière le texte."
+        case .semiVisible: return "Verre clair qui prend la couleur de ce qu'il y a dessous."
+        case .visible: return "Verre dépoli, comme hors du mode discret, sans ombre."
+        }
+    }
 }
 
 enum ModelChoice: String, CaseIterable, Identifiable {
@@ -81,6 +151,11 @@ enum Prefs {
             PrefKey.historyContextDays: 5,
             PrefKey.rateLimitEnabled: false,
             PrefKey.rateLimitPerMinute: 10,
+            PrefKey.discreetVisibility: DiscreetVisibility.semiVisible.rawValue,
+            PrefKey.silentEnabled: false,
+            PrefKey.silentQuestion: "",
+            PrefKey.silentDelivery: SilentDelivery.hover.rawValue,
+            PrefKey.silentTypingSpeed: TypingSpeed.normal.rawValue,
         ])
     }
 
@@ -125,6 +200,18 @@ enum Prefs {
     }
     /// Nombre de jours d'historique que Claude peut relire ou reprendre (0 = jamais).
     static var historyContextDays: Int { max(0, min(d.integer(forKey: PrefKey.historyContextDays), 90)) }
+    static var discreetVisibility: DiscreetVisibility {
+        DiscreetVisibility(rawValue: d.integer(forKey: PrefKey.discreetVisibility)) ?? .semiVisible
+    }
+    /// Question silencieuse (désactivée par défaut).
+    static var silentEnabled: Bool { d.bool(forKey: PrefKey.silentEnabled) }
+    static let silentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur)."
+    static var silentQuestion: String {
+        let q = (d.string(forKey: PrefKey.silentQuestion) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return q.isEmpty ? silentDefaultQuestion : q
+    }
+    static var silentDelivery: SilentDelivery { SilentDelivery(rawValue: d.integer(forKey: PrefKey.silentDelivery)) ?? .hover }
+    static var silentTypingSpeed: TypingSpeed { TypingSpeed(rawValue: d.integer(forKey: PrefKey.silentTypingSpeed)) ?? .normal }
     /// Limite d'appels à l'API par minute (désactivée par défaut).
     static var rateLimitEnabled: Bool { d.bool(forKey: PrefKey.rateLimitEnabled) }
     static var rateLimitPerMinute: Int { max(1, min(d.integer(forKey: PrefKey.rateLimitPerMinute), 600)) }

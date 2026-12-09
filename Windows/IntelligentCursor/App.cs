@@ -38,6 +38,7 @@ internal sealed class App : Application
     private readonly EventWaitHandle showSignal;
     private readonly AppState state = new();
     private Assistant assistant = null!;
+    private SilentQuestion silent = null!;
     private HotkeyMonitor hotkeys = null!;
     private WinForms.NotifyIcon? tray;
     private SettingsWindow? settings;
@@ -76,6 +77,7 @@ internal sealed class App : Application
 
         hotkeys = new HotkeyMonitor();
         assistant = new Assistant(state);
+        silent = new SilentQuestion(state);
         assistant.OpenSettings = () => ShowSettings(intelligence: !ProviderInfo.HasCredentials);
         assistant.Notify = (title, text) =>
         {
@@ -87,7 +89,11 @@ internal sealed class App : Application
         hotkeys.OnHoldEnd = assistant.HoldEnded;
         hotkeys.OnHoldCancel = assistant.HoldCancelled;
         hotkeys.OnTap = assistant.Tapped;
-        hotkeys.OnMouseDown = assistant.OutsideClick;
+        hotkeys.OnMouseDown = (x, y) =>
+        {
+            silent.MouseDown(x, y);
+            assistant.OutsideClick(x, y);
+        };
         hotkeys.OnCommand = Perform;
         // Contextes actifs : une commande n'est interceptée que si elle a un sens à cet instant
         // (Fermer quand la bulle est visible, Copier quand une réponse est affichée…).
@@ -95,13 +101,15 @@ internal sealed class App : Application
         {
             if (name is nameof(AppState.Phase) or nameof(AppState.IsStreaming) or nameof(AppState.Answer)
                 or nameof(AppState.FinalAnswer) or nameof(AppState.PendingApproval) or nameof(AppState.AgentRunning)
-                or nameof(AppState.AgentPaused) or nameof(AppState.AgentCanResume)) UpdateScopes();
+                or nameof(AppState.AgentPaused) or nameof(AppState.AgentCanResume) or nameof(AppState.SilentActive)) UpdateScopes();
         };
         Prefs.Changed += key =>
         {
             if (key is PrefKey.Shortcut or PrefKey.Bindings) KeyConfig.Shared.Reload();
+            if (key is PrefKey.SilentEnabled) { UpdateScopes(); if (!Prefs.SilentEnabled) silent.Cancel(); }
         };
 
+        UpdateScopes();
         SetupTray();
         if (!hotkeys.Start()) Log.Error("Le raccourci global n'a pas pu être installé");
 
@@ -137,11 +145,12 @@ internal sealed class App : Application
     private void UpdateScopes()
     {
         var scopes = new HashSet<CommandScope> { CommandScope.Global };
-        if (state.Phase != Phase.Idle) scopes.Add(CommandScope.Bubble);
+        if (state.Phase != Phase.Idle || state.SilentActive) scopes.Add(CommandScope.Bubble);
         if (state.Phase == Phase.Answering && !state.IsStreaming && (state.Answer.Length > 0 || state.FinalAnswer != null))
             scopes.Add(CommandScope.Answer);
         if (state.PendingApproval != null) scopes.Add(CommandScope.Approval);
         if (state.AgentRunning || state.AgentPaused || (state.AgentCanResume && state.Phase != Phase.Idle)) scopes.Add(CommandScope.Agent);
+        if (Prefs.SilentEnabled) scopes.Add(CommandScope.Silent);
         hotkeys.Scopes = scopes;
     }
 
@@ -251,7 +260,8 @@ internal sealed class App : Application
             case Command.CopyAnswer: assistant.CopyAnswer(); break;
             case Command.InsertAnswer: assistant.InsertAnswer(); break;
             case Command.NewConversation: assistant.NewConversation(); break;
-            case Command.CloseBubble: assistant.Escape(); break;
+            case Command.CloseBubble: if (!silent.Cancel()) assistant.Escape(); break;
+            case Command.SilentAsk: silent.Trigger(); break;
             case Command.ApproveAction: assistant.ReturnKey(); break;
             case Command.PauseAgent: assistant.PauseOrResumeAgent(); break;
             case Command.StopAgent: assistant.StopAgent(); break;

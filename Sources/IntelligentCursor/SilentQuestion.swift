@@ -1,0 +1,431 @@
+import AppKit
+import SwiftUI
+
+/// Question silencieuse (désactivée par défaut, Réglages › Discrétion) : un raccourci envoie la capture de
+/// l'écran avec une question préenregistrée, sans ouvrir de bulle. Selon le réglage, la réponse :
+///  • s'affiche au survol d'un petit point (clic sur le point : copie) ;
+///  • s'écrit à vitesse humaine dans le prochain champ cliqué ;
+///  • est copiée dans le presse-papiers ;
+///  • ou l'agent fait lui-même ce que demande l'écran, sans validation et sans rien envoyer à la fin.
+/// Seul indice visible : un point de quelques pixels près du curseur, absent des captures et partages d'écran.
+@MainActor
+final class SilentQuestion {
+    private let state: AppState
+    private let model = SilentDotModel()
+    private let panel: FloatingPanel = {
+        let p = FloatingPanel()
+        p.ignoresMouseEvents = true
+        p.level = .popUpMenu
+        return p
+    }()
+    private let client = ClaudeClient()
+
+    private var task: Task<Void, Never>?
+    private var hoverTimer: Timer?
+    private var anchor: NSPoint = .zero
+    private var answer = ""
+    private var delivery: SilentDelivery = .hover
+    private var generation = 0
+    private var armedAt = Date.distantPast
+    private var agent: AgentRunner?
+
+    private static let lifetime: TimeInterval = 180
+
+    init(state: AppState) {
+        self.state = state
+    }
+
+    var isActive: Bool { model.phase != .hidden }
+
+    // MARK: - Déclenchement
+
+    func trigger() {
+        guard Prefs.silentEnabled else { return }
+        cancel()
+        guard Provider.hasCredentials else { Toast.show("Question silencieuse : ajoute une clé API dans Réglages", symbol: "key"); return }
+        guard ScreenCapturer.hasPermission else {
+            ScreenCapturer.requestPermission()
+            Toast.show("Autorise « Enregistrement de l'écran » pour Intelligent Cursor", symbol: "rectangle.dashed")
+            return
+        }
+        delivery = Prefs.silentDelivery
+        if delivery == .agent && Prefs.apiKey == nil {
+            Toast.show("L'agent auto fonctionne avec Claude : ajoute une clé Anthropic", symbol: "key")
+            return
+        }
+        generation += 1
+        anchor = NSEvent.mouseLocation
+        answer = ""
+        setPhase(.thinking)
+        let question = Prefs.silentQuestion
+        guard let target = ScreenTarget.underMouse() else { fail(); return }
+        let mouse = anchor
+        let gen = generation
+        task = Task { [weak self] in
+            // Laisse le point s'afficher (il n'apparaît de toute façon pas dans la capture).
+            guard let frame = try? await ScreenCapturer.capture(target, mouse: mouse) else {
+                self?.fail(gen); return
+            }
+            guard let self, !Task.isCancelled, gen == self.generation else { return }
+            if self.delivery == .agent {
+                await self.runAgent(question, target: target, frame: frame, gen: gen)
+            } else {
+                await self.ask(question, frame: frame, gen: gen)
+            }
+        }
+    }
+
+    /// Échap : annule ce qui est en cours (réflexion, frappe, agent) et efface le point.
+    @discardableResult
+    func cancel() -> Bool {
+        guard isActive else { return false }
+        generation += 1
+        task?.cancel()
+        task = nil
+        agent = nil
+        hide()
+        return true
+    }
+
+    /// Clic n'importe où (event tap). Sur le point : copie la réponse. Ailleurs, en mode « écrire au clic » :
+    /// la réponse s'écrit dans le champ cliqué.
+    func mouseDown(_ p: NSPoint) {
+        guard isActive else { return }
+        if panel.isVisible && panel.frame.contains(p) {
+            if model.phase == .ready { copyAndClose() } else if model.phase == .armed { cancel() }
+            return
+        }
+        guard model.phase == .armed, Date().timeIntervalSince(armedAt) > 0.3 else { return }
+        startTyping()
+    }
+
+    // MARK: - Question
+
+    private func ask(_ question: String, frame: CapturedFrame, gen: Int) async {
+        let provider = Provider.current
+        let text = context(question, frame: frame)
+        let system = Self.systemPrompt(custom: Prefs.customInstructions, humanize: Prefs.humanize, typing: delivery == .typeOnClick)
+        var raw = ""
+        var modelName = ""
+        do {
+            if provider == .anthropic {
+                guard let key = Prefs.apiKey else { fail(gen); return }
+                let m = Prefs.model
+                modelName = m.shortName
+                let content: [[String: Any]] = [
+                    ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": frame.jpeg.base64EncodedString()]],
+                    ["type": "text", "text": text],
+                ]
+                let r = try await client.stream(apiKey: key, model: m, effort: Prefs.effort, system: system,
+                                                messages: [["role": "user", "content": content]]) { _ in }
+                raw = r.content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
+            } else {
+                let model = provider.model
+                guard !model.isEmpty else { fail(gen); return }
+                modelName = provider.modelLabel
+                let url = "data:image/jpeg;base64,\(frame.jpeg.base64EncodedString())"
+                let image: Any = provider == .mistral ? url : ["url": url]
+                let content: [[String: Any]] = [["type": "image_url", "image_url": image], ["type": "text", "text": text]]
+                let r = try await CompatClient.stream(provider: provider, key: provider.key, model: model, system: system,
+                                                      messages: [["role": "user", "content": content]]) { _ in }
+                raw = r.text
+            }
+        } catch {
+            log.error("Question silencieuse : \(error.localizedDescription, privacy: .public)")
+            fail(gen)
+            return
+        }
+        guard !Task.isCancelled, gen == generation else { return }
+        let (tagged, _) = Assistant.parse(raw)
+        let (display, final) = Assistant.splitAnswer(tagged)
+        answer = (final?.isEmpty == false ? final! : Assistant.plain(display)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty else { fail(gen); return }
+        record(question: question, answer: answer, model: modelName, kind: .question, screenshot: frame.jpeg)
+        deliver()
+    }
+
+    private func context(_ question: String, frame: CapturedFrame) -> String {
+        var s = "Screenshot size: \(Int(frame.pixelSize.width))x\(Int(frame.pixelSize.height)) px."
+        if let c = frame.cursorInImage {
+            s += " The user's mouse cursor is at (\(Int(c.x)), \(Int(c.y))) in it: the question they mean is most likely under or near it."
+        }
+        return s + "\n\nQuestion: \(question)"
+    }
+
+    static func systemPrompt(custom: String, humanize: Bool, typing: Bool) -> String {
+        var s = """
+        You see a screenshot of the user's screen. Answer their question about it.
+        Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, \
+        no point tags. Keep it as short as the question allows (a word, a letter, a number, a sentence). \
+        If the screen asks for a longer text (an essay, a message to write), write that text and nothing else. \
+        Answer in the language of the question shown on screen.
+        """
+        if typing {
+            s += "\nThe answer will be typed into a text field: one paragraph, no line breaks unless the text truly needs them."
+        }
+        if humanize {
+            s += "\nWrite like a person, naturally: no em dashes, no lists, no stock phrases."
+        }
+        let c = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !c.isEmpty { s += "\n\nUser's custom instructions:\n\(c)" }
+        return s
+    }
+
+    // MARK: - Remise de la réponse
+
+    private func deliver() {
+        switch delivery {
+        case .hover:
+            setPhase(.ready)
+            model.answer = answer
+            startHoverTracking()
+            expire(after: Self.lifetime)
+        case .copy:
+            copy(answer)
+            setPhase(.done)
+            expire(after: 0.9)
+        case .typeOnClick:
+            armedAt = Date()
+            setPhase(.armed)
+            expire(after: Self.lifetime)
+        case .agent:
+            break
+        }
+    }
+
+    private func copyAndClose() {
+        copy(answer)
+        stopHoverTracking()
+        model.expanded = false
+        setPhase(.done)
+        expire(after: 0.7)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func startTyping() {
+        let text = answer
+        let gen = generation
+        setPhase(.typing)
+        task = Task { [weak self] in
+            // Le champ cliqué prend le focus.
+            try? await Task.sleep(for: .milliseconds(Int.random(in: 280...480)))
+            guard !Task.isCancelled else { return }
+            await InputController.typeHuman(text, meanDelay: Prefs.silentTypingSpeed.meanDelay)
+            guard let self, !Task.isCancelled, gen == self.generation else { return }
+            self.setPhase(.done)
+            self.expire(after: 0.6)
+        }
+    }
+
+    // MARK: - Agent automatique
+
+    private func runAgent(_ question: String, target: ScreenTarget, frame: CapturedFrame, gen: Int) async {
+        guard let key = Prefs.apiKey else { fail(gen); return }
+        let runner = AgentRunner(target: target, firstFrame: frame, confirmEachAction: false)
+        agent = runner
+        setPhase(.agent)
+        let task = """
+        \(question)
+
+        Do it yourself on screen: type, select or check the answer in the right place. \
+        Do NOT submit, send, validate or go to the next page afterwards, and do not click any button that sends the form. \
+        Be quick and discreet: as few actions as possible, then stop.
+        """
+        do {
+            let effort = Prefs.effort == "low" ? "medium" : Prefs.effort
+            let out = try await runner.run(task: task, attachments: [], apiKey: key, model: Prefs.agentModel, effort: effort,
+                                           custom: Prefs.customInstructions, fast: Prefs.agentFast)
+            guard !Task.isCancelled, gen == generation else { return }
+            record(question: question, answer: out.summary.isEmpty ? "C'est fait." : out.summary,
+                   model: Prefs.agentModel.shortName, kind: .agent, screenshot: frame.jpeg)
+            agent = nil
+            setPhase(.done)
+            expire(after: 0.8)
+        } catch {
+            guard !Task.isCancelled, gen == generation else { return }
+            log.error("Question silencieuse (agent) : \(error.localizedDescription, privacy: .public)")
+            agent = nil
+            fail(gen)
+        }
+    }
+
+    // MARK: - Historique
+
+    private func record(question: String, answer: String, model: String, kind: HistoryEntry.Kind, screenshot: Data?) {
+        guard !Prefs.privateMode, !state.privateMode else { return }
+        HistoryStore.shared.add(HistoryEntry(kind: kind, question: "Question silencieuse · \(question)", answer: answer,
+                                             model: model, captures: 1, conversation: UUID()),
+                                screenshot: screenshot)
+    }
+
+    // MARK: - Point
+
+    private func setPhase(_ phase: SilentDotModel.Phase) {
+        model.phase = phase
+        state.silentActive = phase != .hidden
+        if phase == .hidden { return }
+        if !panel.isVisible { show() }
+        // Le point ne capte la souris que quand on peut cliquer dessus (sinon les clics le traversent).
+        panel.ignoresMouseEvents = phase != .ready && phase != .armed
+        layout()
+        DispatchQueue.main.async { [weak self] in self?.layout() }
+    }
+
+    private func show() {
+        model.expanded = false
+        let host = NSHostingView(rootView: SilentDotView(model: model)
+            .environment(\.discreetLevel, Prefs.discreet ? Prefs.discreetVisibility : .semiVisible))
+        panel.contentView = host
+        layout()
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = 1 }
+    }
+
+    /// Le coin haut-gauche du panneau suit le point, juste en bas à droite de l'endroit où était le curseur.
+    private func layout() {
+        guard let host = panel.contentView else { return }
+        let size = host.fittingSize
+        var origin = NSPoint(x: anchor.x + 10, y: anchor.y - 10 - size.height)
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(anchor, $0.frame, false) }) ?? NSScreen.main {
+            let f = screen.visibleFrame
+            origin.x = min(max(origin.x, f.minX), f.maxX - size.width)
+            origin.y = min(max(origin.y, f.minY), f.maxY - size.height)
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+
+    private func hide() {
+        stopHoverTracking()
+        model.phase = .hidden
+        model.expanded = false
+        state.silentActive = false
+        guard panel.isVisible else { return }
+        let gen = generation
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; panel.animator().alphaValue = 0 }, completionHandler: {
+            onMainThread { if gen == self.generation, self.model.phase == .hidden { self.panel.orderOut(nil) } }
+        })
+    }
+
+    private func expire(after delay: TimeInterval) {
+        let gen = generation
+        onMain(after: delay) { [weak self] in
+            guard let self, gen == self.generation, self.model.phase != .typing, self.model.phase != .agent else { return }
+            // Réponse en cours de lecture : on attend que la souris s'en aille.
+            if self.model.expanded { self.expire(after: 5); return }
+            self.generation += 1
+            self.hide()
+        }
+    }
+
+    private func fail(_ gen: Int? = nil) {
+        if let gen, gen != generation { return }
+        setPhase(.failed)
+        expire(after: 1.2)
+    }
+
+    // MARK: - Survol
+
+    private func startHoverTracking() {
+        stopHoverTracking()
+        hoverTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+            onMainThread { self?.updateHover() }
+        }
+    }
+
+    private func stopHoverTracking() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+    }
+
+    private func updateHover() {
+        guard model.phase == .ready else { return }
+        let inside = panel.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation)
+        guard inside != model.expanded else { return }
+        model.expanded = inside
+        layout()
+        // SwiftUI applique le changement au tour suivant : on remesure alors le panneau.
+        DispatchQueue.main.async { [weak self] in self?.layout() }
+    }
+}
+
+// MARK: - Vue du point
+
+@MainActor
+final class SilentDotModel: ObservableObject {
+    enum Phase { case hidden, thinking, ready, armed, typing, agent, done, failed }
+    @Published var phase: Phase = .hidden
+    @Published var expanded = false
+    @Published var answer = ""
+}
+
+private struct SilentDotView: View {
+    @ObservedObject var model: SilentDotModel
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            dot
+            if model.expanded && model.phase == .ready {
+                Text(model.answer)
+                    .font(.system(size: 13, weight: .semibold))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: 320, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .glass(RoundedRectangle(cornerRadius: 12, style: .continuous), shadow: false)
+                    .transition(.opacity)
+            }
+        }
+        .padding(3)
+        .fixedSize()
+        .animation(.easeOut(duration: 0.15), value: model.expanded)
+    }
+
+    private var ink: Color { scheme == .dark ? .white : .black }
+
+    @ViewBuilder
+    private var dot: some View {
+        switch model.phase {
+        case .thinking, .typing, .agent:
+            PulseDot(color: ink, fast: model.phase != .thinking)
+        case .ready:
+            Circle().fill(ink.opacity(0.55))
+                .overlay(Circle().stroke((scheme == .dark ? Color.black : .white).opacity(0.5), lineWidth: 1))
+                .frame(width: 7, height: 7)
+                .padding(2)
+        case .armed:
+            Circle().stroke(ink.opacity(0.6), lineWidth: 1.5)
+                .frame(width: 7, height: 7)
+                .padding(2)
+        case .done:
+            Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(ink.opacity(0.6))
+                .frame(width: 11, height: 11)
+        case .failed:
+            Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Color.red.opacity(0.7))
+                .frame(width: 11, height: 11)
+        case .hidden:
+            Color.clear.frame(width: 11, height: 11)
+        }
+    }
+}
+
+private struct PulseDot: View {
+    var color: Color
+    var fast: Bool
+    @State private var on = false
+
+    var body: some View {
+        Circle().fill(color.opacity(on ? 0.5 : 0.15))
+            .frame(width: 6, height: 6)
+            .padding(2.5)
+            .onAppear {
+                withAnimation(.easeInOut(duration: fast ? 0.45 : 0.9).repeatForever(autoreverses: true)) { on = true }
+            }
+    }
+}

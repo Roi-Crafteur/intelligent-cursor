@@ -162,6 +162,40 @@ internal static class InputController
         }
     }
 
+    /// Frappe « humaine » : caractère par caractère, rythme irrégulier, petites pauses après les espaces
+    /// et la ponctuation, et de temps en temps une pause plus longue. Retour à la ligne : Maj+Entrée (n'envoie pas).
+    public static async Task TypeHuman(string text, double meanDelay, CancellationToken ct = default)
+    {
+        var rnd = Random.Shared;
+        text = text.Replace("\r\n", "\n");
+        for (int i = 0; i < text.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            char c = text[i];
+            if (c == '\n' || c == '\r')
+            {
+                await Press(Vk.Return, Mods.Shift);
+            }
+            else if (char.IsHighSurrogate(c) && i + 1 < text.Length)
+            {
+                // Emoji et autres caractères hors BMP : les deux moitiés ensemble.
+                char lo = text[++i];
+                Send(Key(0, false, true, c), Key(0, false, true, lo), Key(0, true, true, c), Key(0, true, true, lo));
+            }
+            else
+            {
+                Send(Key(0, false, true, c));
+                await Task.Delay(rnd.Next(15, 41), ct);
+                Send(Key(0, true, true, c));
+            }
+            double delay = meanDelay * (0.55 + rnd.NextDouble() * 0.95);
+            if (c == ' ') delay *= 1.0 + rnd.NextDouble() * 0.5;
+            if (".,;:!?".Contains(c)) delay += meanDelay * (1.2 + rnd.NextDouble() * 1.8);
+            if (rnd.Next(45) == 0) delay += 250 + rnd.NextDouble() * 550;
+            await Task.Delay((int)delay, ct);
+        }
+    }
+
     /// Tape du texte en appuyant sur les vraies touches (Maj, AltGr…) de la disposition active.
     /// Pour les machines virtuelles et bureaux à distance, qui ignorent les caractères « Unicode » injectés
     /// et ne lisent que les touches physiques (codes de balayage).

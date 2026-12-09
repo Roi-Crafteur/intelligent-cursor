@@ -96,6 +96,11 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.updateRepo) private var updateRepo = ""
     @AppStorage(PrefKey.autoUpdate) private var autoUpdate = true
     @AppStorage(PrefKey.historyContextDays) private var historyDays = 5
+    @AppStorage(PrefKey.discreetVisibility) private var discreetVisibility = DiscreetVisibility.semiVisible.rawValue
+    @AppStorage(PrefKey.silentEnabled) private var silentEnabled = false
+    @AppStorage(PrefKey.silentQuestion) private var silentQuestion = ""
+    @AppStorage(PrefKey.silentDelivery) private var silentDelivery = SilentDelivery.hover.rawValue
+    @AppStorage(PrefKey.silentTypingSpeed) private var silentSpeed = TypingSpeed.normal.rawValue
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
@@ -103,6 +108,18 @@ private struct GeneralSettings: View {
             Section("Modes") {
                 ModeToggle(isOn: $discreet, symbol: "eye.circle", title: "Mode discret",
                            detail: "Bulle réduite en verre transparent qui prend la couleur de ce qu'il y a dessous, sans animation ni voix. La réponse s'efface seule après 10 s.")
+                if discreet {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Visibilité", selection: $discreetVisibility) {
+                            ForEach(DiscreetVisibility.allCases) { Text($0.label).tag($0.rawValue) }
+                        }
+                        .pickerStyle(.segmented)
+                        Text((DiscreetVisibility(rawValue: discreetVisibility) ?? .semiVisible).detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.leading, 30)
+                }
                 ModeToggle(isOn: $privateMode, symbol: "eye.slash", title: "Mode privé",
                            detail: "Rien n'est enregistré : ni historique, ni mémoire de conversation.")
                 ModeToggle(isOn: $autoSendSelection, symbol: "text.cursor", title: "Envoi immédiat du texte surligné",
@@ -113,6 +130,50 @@ private struct GeneralSettings: View {
                            detail: "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens ⌥ pour cliquer sur la bulle.")
                 ModeToggle(isOn: $webSearch, symbol: "globe", title: "Recherche web et API gratuites",
                            detail: "Pour l'actualité, la météo, les cours, Wikipédia… Claude ne cherche que si l'écran ne suffit pas (~0,01 $ par recherche web, API publiques gratuites).")
+            }
+
+            Section {
+                ModeToggle(isOn: $silentEnabled, symbol: "circle.dotted", title: "Question silencieuse",
+                           detail: "Un raccourci envoie ton écran avec une question préenregistrée, sans ouvrir de bulle. Seul un point de quelques pixels apparaît près du curseur.")
+                if silentEnabled {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Raccourci")
+                            Spacer()
+                            Text(Command.silentAsk.shortcutLabel ?? "Aucun (Réglages › Commandes)")
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Question envoyée")
+                            TextField("Question", text: $silentQuestion, prompt: Text(Prefs.silentDefaultQuestion), axis: .vertical)
+                                .lineLimit(1...3)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Picker("La réponse", selection: $silentDelivery) {
+                                ForEach(SilentDelivery.allCases) { Text($0.label).tag($0.rawValue) }
+                            }
+                            .pickerStyle(.segmented)
+                            Text((SilentDelivery(rawValue: silentDelivery) ?? .hover).detail)
+                                .font(.system(size: 11))
+                                .foregroundStyle(silentDelivery == SilentDelivery.agent.rawValue ? Color.orange : .secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if silentDelivery == SilentDelivery.typeOnClick.rawValue {
+                            Picker("Vitesse de frappe", selection: $silentSpeed) {
+                                ForEach(TypingSpeed.allCases) { Text($0.label).tag($0.rawValue) }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                    .padding(.leading, 30)
+                }
+            } header: {
+                Text("Question silencieuse")
+            } footer: {
+                Text("Désactivée par défaut. Le point : il pulse pendant la réflexion, devient plein quand la réponse est prête (cercle vide : clique dans un champ pour l'écrire), puis s'efface. Échap annule tout. Il n'apparaît pas dans les captures ni les partages d'écran. Le raccourci se change dans Réglages › Commandes.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
 
             Section {

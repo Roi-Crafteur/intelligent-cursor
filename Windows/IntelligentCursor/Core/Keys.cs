@@ -196,7 +196,7 @@ internal sealed record Shortcut(int? KeyCode, Mods Modifiers, int? ModifierKeyCo
 }
 
 /// Quand une commande est active.
-internal enum CommandScope { Answer, Bubble, Approval, Agent, Global }
+internal enum CommandScope { Answer, Bubble, Approval, Agent, Silent, Global }
 
 /// Toutes les actions configurables (Réglages › Commandes).
 internal enum Command
@@ -204,11 +204,12 @@ internal enum Command
     CopyAnswer, InsertAnswer, NewConversation, CloseBubble,
     ApproveAction, PauseAgent, StopAgent,
     QuickTranslate, QuickSummarize, QuickExplain, QuickCorrect, QuickHumanize,
+    SilentAsk,
     OpenBar, OpenHistory, OpenSettings,
     ToggleHumanize, ToggleDiscreet, TogglePrivate, ToggleAgentMode,
 }
 
-internal enum CommandGroup { Answer, Agent, Quick, Open, Modes }
+internal enum CommandGroup { Answer, Agent, Quick, Silent, Open, Modes }
 
 internal static class CommandInfo
 {
@@ -225,6 +226,7 @@ internal static class CommandInfo
         CommandGroup.Answer => "Réponse affichée",
         CommandGroup.Agent => "Mode Agent",
         CommandGroup.Quick => "Actions rapides",
+        CommandGroup.Silent => "Question silencieuse",
         CommandGroup.Open => "Ouvrir",
         _ => "Modes",
     };
@@ -234,6 +236,7 @@ internal static class CommandInfo
         CommandGroup.Answer => "Actifs seulement quand une réponse est affichée (Fermer : dès que la bulle est visible ; arrête aussi l'agent).",
         CommandGroup.Agent => "Autoriser : quand l'agent attend ta validation. Pause / reprise : pendant une tâche (en pause, écris une précision dans la bulle avant de reprendre) ; après une tâche terminée ou arrêtée, la relance avec toute la conversation. Arrêter : garde la conversation pour la relancer.",
         CommandGroup.Quick => "Partout : sur le texte surligné, sinon sur ce qui est sous le curseur. La réponse arrive tout de suite.",
+        CommandGroup.Silent => "Seulement si la question silencieuse est activée (Réglages › Discrétion) : envoie l'écran avec ta question préenregistrée, sans ouvrir de bulle. Échap annule.",
         CommandGroup.Open => "Partout.",
         _ => "Partout : active ou coupe le mode.",
     };
@@ -243,6 +246,7 @@ internal static class CommandInfo
         Command.CopyAnswer or Command.InsertAnswer or Command.NewConversation or Command.CloseBubble => CommandGroup.Answer,
         Command.ApproveAction or Command.PauseAgent or Command.StopAgent => CommandGroup.Agent,
         Command.QuickTranslate or Command.QuickSummarize or Command.QuickExplain or Command.QuickCorrect or Command.QuickHumanize => CommandGroup.Quick,
+        Command.SilentAsk => CommandGroup.Silent,
         Command.OpenBar or Command.OpenHistory or Command.OpenSettings => CommandGroup.Open,
         _ => CommandGroup.Modes,
     };
@@ -253,6 +257,7 @@ internal static class CommandInfo
         Command.CloseBubble => CommandScope.Bubble,
         Command.ApproveAction => CommandScope.Approval,
         Command.PauseAgent or Command.StopAgent => CommandScope.Agent,
+        Command.SilentAsk => CommandScope.Silent,
         _ => CommandScope.Global,
     };
 
@@ -270,6 +275,7 @@ internal static class CommandInfo
         Command.QuickExplain => "Expliquer",
         Command.QuickCorrect => "Corriger",
         Command.QuickHumanize => "Humaniser",
+        Command.SilentAsk => "Poser la question silencieuse",
         Command.OpenBar => "Écrire une question",
         Command.OpenHistory => "Historique",
         Command.OpenSettings => "Réglages",
@@ -293,6 +299,7 @@ internal static class CommandInfo
         Command.QuickExplain => Icons.Lightbulb,
         Command.QuickCorrect => Icons.Seal,
         Command.QuickHumanize => Icons.Scribble,
+        Command.SilentAsk => Icons.Dot,
         Command.OpenBar => Icons.TextCursor,
         Command.OpenHistory => Icons.History,
         Command.OpenSettings => Icons.Settings,
@@ -327,6 +334,7 @@ internal static class CommandInfo
         Command.QuickExplain => KeyBinding.Linked('E', "E"),
         Command.QuickCorrect => KeyBinding.Linked('G', "G"),
         Command.QuickHumanize => KeyBinding.Linked('H', "H"),
+        Command.SilentAsk => KeyBinding.Linked('D', "D"),
         _ => KeyBinding.None,
     };
 

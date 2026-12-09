@@ -109,6 +109,30 @@ enum InputController {
         }
     }
 
+    /// Frappe « humaine » : caractère par caractère, rythme irrégulier, petites pauses après les espaces
+    /// et la ponctuation, et de temps en temps une pause plus longue. Retour à la ligne : Maj+↩ (n'envoie pas).
+    static func typeHuman(_ text: String, meanDelay: Double) async {
+        for ch in text {
+            if Task.isCancelled { return }
+            if ch == "\n" || ch == "\r\n" || ch == "\r" {
+                try? await press(keyCode: CGKeyCode(kVK_Return), flags: .maskShift)
+            } else {
+                let utf16 = Array(String(ch).utf16)
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                    e?.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+                    post(e)
+                    if down { try? await Task.sleep(for: .milliseconds(Int.random(in: 15...40))) }
+                }
+            }
+            var delay = meanDelay * Double.random(in: 0.55...1.5)
+            if ch == " " { delay *= Double.random(in: 1.0...1.5) }
+            if ".,;:!?".contains(ch) { delay += meanDelay * Double.random(in: 1.2...3.0) }
+            if Int.random(in: 0..<45) == 0 { delay += Double.random(in: 250...800) }
+            try? await Task.sleep(for: .milliseconds(Int(delay)))
+        }
+    }
+
     /// Tape du texte en appuyant sur les vraies touches (avec Maj / Option envoyées comme touches) :
     /// indispensable pour les machines virtuelles et les bureaux à distance, qui ignorent le texte « inséré ».
     static func typeKeys(_ text: String) async {
