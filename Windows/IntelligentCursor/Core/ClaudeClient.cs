@@ -114,11 +114,15 @@ internal sealed class ClaudeClient
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        var sent = DateTime.Now;
+        Log.Debug($"API Claude : requête {model} (effort {effort}{(speed != null ? ", rapide" : "")})");
         using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         int status = (int)resp.StatusCode;
+        Log.Debug($"API Claude : HTTP {status} en {(DateTime.Now - sent).TotalSeconds:0.0} s");
         if (status != 200)
         {
             var raw = await resp.Content.ReadAsStringAsync(timeout.Token);
+            Log.Error($"API Claude : HTTP {status} — {ErrorInfo(raw).Item1 ?? raw[..Math.Min(300, raw.Length)]}");
             // Mode rapide saturé (il a sa propre limite) : on refait la requête à vitesse normale.
             if (status == 429 && speed != null)
             {

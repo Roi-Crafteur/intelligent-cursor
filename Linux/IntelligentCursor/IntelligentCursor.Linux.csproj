@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Intelligent Cursor pour Linux (X11 et Wayland via XWayland), interface Avalonia.
+    La logique (Claude, fournisseurs, historique, agent, réglages) est partagée avec la version Windows :
+    les fichiers de Windows/IntelligentCursor/Core listés plus bas sont compilés tels quels.
+    Ce dossier ne contient que ce qui dépend du système (Platform/) et l'interface (UI/).
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>IntelligentCursor</RootNamespace>
+    <AssemblyName>intelligent-cursor</AssemblyName>
+    <Product>Intelligent Cursor</Product>
+    <Company>Intelligent Cursor</Company>
+    <Version>1.7</Version>
+    <DefineConstants>$(DefineConstants);LINUX</DefineConstants>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Bibliothèques de Whisper (runtimes/linux-x64) incluses dans l'exécutable, extraites au lancement. -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <DebugType>embedded</DebugType>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <ApplicationIcon />
+    <!-- CA1416 : appels propres à Linux. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <!-- Logique commune avec Windows (aucune dépendance à WPF ou Win32). -->
+  <ItemGroup>
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\AgentRunner.cs" Link="Shared\AgentRunner.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\AppState.cs" Link="Shared\AppState.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Assistant.cs" Link="Shared\Assistant.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\BackgroundAgent.cs" Link="Shared\BackgroundAgent.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\ClaudeClient.cs" Link="Shared\ClaudeClient.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\HistoryStore.cs" Link="Shared\HistoryStore.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Keys.cs" Link="Shared\Keys.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Log.cs" Link="Shared\Log.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\PastConversations.cs" Link="Shared\PastConversations.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Prefs.cs" Link="Shared\Prefs.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Prompts.cs" Link="Shared\Prompts.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\Providers.cs" Link="Shared\Providers.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\RateLimiter.cs" Link="Shared\RateLimiter.cs" />
+    <Compile Include="..\..\Windows\IntelligentCursor\Core\WebTools.cs" Link="Shared\WebTools.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <!-- Même version qu'Avalonia.FreeDesktop (0.21.x) : une version plus récente fait planter Avalonia au démarrage. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+    <PackageReference Include="Whisper.net" Version="1.9.1" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
+  </ItemGroup>
+
+  <!-- Seules les bibliothèques Linux x64 de Whisper sont gardées (le paquet fournit tous les systèmes). -->
+  <Target Name="DropForeignWhisperRuntimes" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <None Remove="@(None)" Condition="$([System.String]::Copy('%(None.TargetPath)').StartsWith('runtimes/')) And !$([System.String]::Copy('%(None.TargetPath)').StartsWith('runtimes/linux-x64/'))" />
+      <None Remove="@(None)" Condition="'%(Filename)%(Extension)' == 'ggml-metal.metal'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Dépôt GitHub des mises à jour, intégré à l'app : dotnet publish -p:UpdateRepo=propriétaire/nom -->
+  <ItemGroup>
+    <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
+  </ItemGroup>
+</Project>

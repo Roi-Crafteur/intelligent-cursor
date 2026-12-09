@@ -47,8 +47,11 @@ if [[ -x "$DOTNET" ]]; then
   cp build/windows/IntelligentCursor.exe "$WINEXE"
   ASSETS+=("$WINEXE")
   echo "→ Windows : $WINEXE"
+  # Version Linux : l'exécutable seul (mises à jour automatiques) et l'archive avec install.sh (première installation).
+  ./Linux/build.sh "$VERSION" "$WINREPO"
+  ASSETS+=("build/IntelligentCursor-Linux-x64" "build/IntelligentCursor-Linux-x64.tar.gz")
 else
-  echo "⚠︎ SDK .NET introuvable : release sans version Windows"
+  echo "⚠︎ SDK .NET introuvable : release sans version Windows ni Linux"
 fi
 
 REPO_ARGS=()

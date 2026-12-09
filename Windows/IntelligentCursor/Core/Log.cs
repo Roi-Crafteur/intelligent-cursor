@@ -25,6 +25,28 @@ internal static class Log
     public static void Info(string message) => Write("INFO", message);
     public static void Error(string message) => Write("ERREUR", message);
     public static void Error(string context, Exception e) => Write("ERREUR", $"{context} : {e.GetType().Name} — {e.Message}\n{e.StackTrace}");
+    /// Détails supplémentaires, écrits seulement si « Journal détaillé » est activé.
+    public static void Debug(string message) { if (Prefs.VerboseLog) Write("DÉTAIL", message); }
+
+    /// Le contenu actuel du journal.
+    public static string Read()
+    {
+        lock (Gate)
+        {
+            try
+            {
+                using var fs = new FileStream(FilePath, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite);
+                using var r = new StreamReader(fs);
+                return r.ReadToEnd();
+            }
+            catch { return ""; }
+        }
+    }
+
+    public static void Clear()
+    {
+        lock (Gate) { try { File.WriteAllText(FilePath, ""); } catch { } }
+    }
 
     private static void Write(string level, string message)
     {

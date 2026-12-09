@@ -19,7 +19,7 @@ internal static class PrefKey
         SilentEnabled = "silentEnabled", SilentQuestion = "silentQuestion", SilentDelivery = "silentDelivery",
         SilentTypingSpeed = "silentTypingSpeed", SilentHighlightStyle = "silentHighlightStyle",
         SilentNoteFont = "silentNoteFont", SilentNoteStrength = "silentNoteStrength",
-        RateLimitPeriod = "rateLimitPeriod", RateLimitUnit = "rateLimitUnit", RateLimitMinGap = "rateLimitMinGap";
+        RateLimitPeriod = "rateLimitPeriod", RateLimitUnit = "rateLimitUnit", RateLimitMinGap = "rateLimitMinGap", VerboseLog = "verboseLog";
 }
 
 internal enum ModelChoice { Opus, Sonnet, Haiku }
@@ -147,6 +147,7 @@ internal static class Prefs
         [PrefKey.SilentHighlightStyle] = 0,
         [PrefKey.SilentNoteFont] = 0,
         [PrefKey.SilentNoteStrength] = 1,
+        [PrefKey.VerboseLog] = false,
     };
 
     private static JsonObject Load()
@@ -239,6 +240,7 @@ internal static class Prefs
 
     /// Question silencieuse (désactivée par défaut).
     public static bool SilentEnabled => GetBool(PrefKey.SilentEnabled);
+    public static bool VerboseLog => GetBool(PrefKey.VerboseLog);
     public const string SilentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur).";
     public static string SilentQuestion => GetString(PrefKey.SilentQuestion).Trim() is { Length: > 0 } q ? q : SilentDefaultQuestion;
     public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 5);

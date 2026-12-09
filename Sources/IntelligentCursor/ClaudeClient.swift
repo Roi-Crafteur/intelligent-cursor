@@ -82,11 +82,15 @@ struct ClaudeClient {
         if !betas.isEmpty { req.setValue(betas.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        let sent = Date()
+        log.debug("API Claude : requête \(model.rawValue) (effort \(effort)\(speed != nil ? ", rapide" : ""), \(messages.count) message(s), \(req.httpBody?.count ?? 0) octets)")
         let (bytes, response) = try await URLSession.shared.bytes(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        log.debug("API Claude : HTTP \(status) en \(String(format: "%.1f", Date().timeIntervalSince(sent))) s")
         if status != 200 {
             var raw = ""
             for try await line in bytes.lines { raw += line }
+            log.error("API Claude : HTTP \(status) — \(Self.errorInfo(raw).0 ?? String(raw.prefix(300)))")
             // Mode rapide saturé (il a sa propre limite) : on refait la requête à vitesse normale.
             if status == 429, speed != nil {
                 log.notice("Mode rapide saturé → vitesse normale")

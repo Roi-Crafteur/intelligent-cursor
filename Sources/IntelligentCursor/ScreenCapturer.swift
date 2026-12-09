@@ -80,6 +80,7 @@ enum ScreenCapturer {
         let (w, h) = fittedSize(raw.width, raw.height)
         let image = resize(raw, to: CGSize(width: w, height: h)) ?? raw
         guard let jpeg = encodeJPEG(image, quality: 0.82) else { throw CaptureError.encodeFailed }
+        log.debug("Capture d'écran : \(raw.width)×\(raw.height) → \(w)×\(h), \(jpeg.count / 1024) Ko")
 
         let size = CGSize(width: image.width, height: image.height)
         var cursor: CGPoint? = nil

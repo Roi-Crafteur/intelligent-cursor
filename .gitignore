@@ -6,3 +6,5 @@ build/
 Windows/IntelligentCursor/bin/
 Windows/IntelligentCursor/obj/
 Windows/*.exe
+Linux/IntelligentCursor/bin/
+Linux/IntelligentCursor/obj/

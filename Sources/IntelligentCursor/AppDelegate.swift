@@ -52,7 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem()
 
         // L'interception du clavier exige l'Accessibilité : on réessaie jusqu'à ce qu'elle soit accordée.
-        log.notice("Démarrage — Accessibilité : \(HotkeyMonitor.isTrusted, privacy: .public), écran : \(ScreenCapturer.hasPermission, privacy: .public)")
+        log.notice("Démarrage — version \(Updater.shared.currentVersion), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        NSSetUncaughtExceptionHandler { e in
+            LogFile.shared.write("PLANTAGE", "\(e.name.rawValue) : \(e.reason ?? "") \n\(e.callStackSymbols.prefix(25).joined(separator: "\n"))")
+            _ = LogFile.shared.read()
+        }
+        log.notice("Accessibilité : \(HotkeyMonitor.isTrusted, privacy: .public), écran : \(ScreenCapturer.hasPermission, privacy: .public)")
         if !hotkeys.start() {
             HotkeyMonitor.requestTrust()
             Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
@@ -127,6 +132,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let i = NSMenuItem(title: title, action: sel, keyEquivalent: key)
         i.target = self
         return i
+    }
+
+    /// Rouvrir l'app (Finder, Launchpad, Spotlight) affiche les réglages.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showSettings()
+        return false
     }
 
     @objc private func checkUpdates() {
@@ -251,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.title = "Intelligent Cursor"
             w.styleMask = [.titled, .closable, .fullSizeContentView]
             w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
             w.isReleasedWhenClosed = false
             w.center()
             settingsWindow = w

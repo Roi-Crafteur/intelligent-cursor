@@ -213,9 +213,11 @@ enum CompatClient {
             throw ProviderError(message: "Serveur local injoignable (\(base)). Lance Ollama ou LM Studio, ou corrige l'adresse dans Réglages › Intelligence.")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        log.debug("API \(provider.shortName) : \(model) → HTTP \(status)")
         if status != 200 {
             var raw = ""
             for try await line in bytes.lines { raw += line }
+            log.error("API \(provider.shortName) : HTTP \(status) — \(String(raw.prefix(300)))")
             throw describe(provider, status: status, raw: raw)
         }
 

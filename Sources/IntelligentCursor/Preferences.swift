@@ -33,6 +33,7 @@ enum PrefKey {
     static let rateLimitMinGap = "rateLimitMinGap"
     static let discreetVisibility = "discreetVisibility"
     static let silentEnabled = "silentEnabled"
+    static let verboseLog = "verboseLog"
     static let silentQuestion = "silentQuestion"
     static let silentDelivery = "silentDelivery"
     static let silentTypingSpeed = "silentTypingSpeed"
@@ -202,6 +203,7 @@ enum Prefs {
             PrefKey.rateLimitMinGap: 0,
             PrefKey.discreetVisibility: DiscreetVisibility.semiVisible.rawValue,
             PrefKey.silentEnabled: false,
+            PrefKey.verboseLog: false,
             PrefKey.silentQuestion: "",
             PrefKey.silentDelivery: SilentDelivery.hover.rawValue,
             PrefKey.silentTypingSpeed: TypingSpeed.normal.rawValue,
@@ -257,6 +259,7 @@ enum Prefs {
     }
     /// Question silencieuse (désactivée par défaut).
     static var silentEnabled: Bool { d.bool(forKey: PrefKey.silentEnabled) }
+    static var verboseLog: Bool { d.bool(forKey: PrefKey.verboseLog) }
     static let silentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur)."
     static var silentQuestion: String {
         let q = (d.string(forKey: PrefKey.silentQuestion) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

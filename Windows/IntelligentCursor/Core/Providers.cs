@@ -241,9 +241,11 @@ internal static class CompatClient
         }
         using var _ = resp;
         int status = (int)resp.StatusCode;
+        Log.Debug($"API {provider.ShortName()} : HTTP {status}");
         if (status != 200)
         {
             var raw = await resp.Content.ReadAsStringAsync(timeout.Token);
+            Log.Error($"API {provider.ShortName()} : HTTP {status} — {raw[..Math.Min(300, raw.Length)]}");
             throw Describe(provider, status, raw);
         }
 
