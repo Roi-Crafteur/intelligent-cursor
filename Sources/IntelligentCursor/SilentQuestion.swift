@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Question silencieuse (désactivée par défaut, Réglages › Discrétion) : un raccourci envoie la capture de
+/// Question silencieuse (désactivée par défaut, Réglages › Général) : un raccourci envoie la capture de
 /// l'écran avec une question préenregistrée, sans ouvrir de bulle. Selon le réglage, la réponse :
 ///  • s'affiche au survol d'un petit point (clic sur le point : copie) ;
 ///  • s'écrit à vitesse humaine dans le prochain champ cliqué ;

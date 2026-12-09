@@ -40,7 +40,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
             case .answer: return "Actifs seulement quand une réponse est affichée (Fermer : dès que la bulle est visible ; arrête aussi l'agent)."
             case .agent: return "Autoriser : quand l'agent attend ta validation. Pause / reprise : pendant une tâche (en pause, écris une précision dans la bulle avant de reprendre) ; après une tâche terminée ou arrêtée, la relance avec toute la conversation. Arrêter : garde la conversation pour la relancer."
             case .quick: return "Partout : sur le texte surligné, sinon sur ce qui est sous le curseur. La réponse arrive tout de suite."
-            case .silent: return "Seulement si la question silencieuse est activée (Réglages › Discrétion) : envoie l'écran avec ta question préenregistrée, sans ouvrir de bulle. Échap annule."
+            case .silent: return "Seulement si la question silencieuse est activée (Réglages › Général) : envoie l'écran avec ta question préenregistrée, sans ouvrir de bulle. Échap annule."
             case .open: return "Partout."
             case .modes: return "Partout : active ou coupe le mode."
             }
