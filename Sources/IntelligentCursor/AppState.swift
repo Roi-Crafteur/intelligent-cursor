@@ -52,14 +52,38 @@ final class AppState: ObservableObject {
     @Published var narration = ""
     @Published var pendingApproval: String?
     @Published var agentAuto = false             // actions exécutées sans confirmation
-    var isAgentTask = false
+    @Published var isAgentTask = false
+    /// L'agent attend que l'utilisateur le relance (il a la main sur la souris et le clavier).
+    @Published var agentPaused = false
+    /// La tâche terminée ou arrêtée peut être relancée (la conversation de l'agent est gardée).
+    @Published var agentCanResume = false
+
+    // Pièces jointes de la prochaine question.
+    @Published var attachments: [Attachment] = []
+    /// Nombre de pièces jointes envoyées avec la question affichée.
+    @Published var sentAttachments = 0
+
+    func addAttachments(_ urls: [URL]) {
+        for url in urls {
+            guard let a = Attachment(url: url), !attachments.contains(a), attachments.count < 20 else { continue }
+            attachments.append(a)
+        }
+    }
+
+    /// Pièces jointes à envoyer maintenant (la liste est vidée).
+    func takeAttachments() -> [Attachment] {
+        let list = attachments
+        attachments = []
+        sentAttachments = list.count
+        return list
+    }
 
     // Orientation de l'interface autour du curseur (bords de l'écran).
     @Published var growsLeft = false
     @Published var growsUp = false
 
     var canType: Bool {
-        phase == .typing || phase == .error || (phase == .answering && !isStreaming && !agentRunning)
+        phase == .typing || phase == .error || agentPaused || (phase == .answering && !isStreaming && !agentRunning)
     }
 
     func reset(to phase: Phase) {
@@ -79,6 +103,10 @@ final class AppState: ObservableObject {
         narration = ""
         pendingApproval = nil
         isAgentTask = false
+        agentPaused = false
+        agentCanResume = false
+        attachments = []
+        sentAttachments = 0
         selection = nil
         finalAnswer = nil
         activity = nil

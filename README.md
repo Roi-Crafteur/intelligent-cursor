@@ -37,6 +37,14 @@ Chaque action a son raccourci : copier, insérer, nouvelle conversation, fermer,
 - **Humanize** (bouton ✍︎ de la barre, menu ✦, ou Réglages › Intelligence) : réponses en 2 ou 3 phrases, naturelles et humaines, un peu générales et approximatives, comme écrites rapidement, mais toujours correctes. L'action rapide **Humaniser** réécrit un texte sélectionné dans ce style.
 - **Historique** (menu ✦ › Historique…, ⌘Y) : recherche, miniature de l'écran, question, réponse, copie, suppression. Stocké uniquement sur ce Mac (`~/Library/Application Support/IntelligentCursor/History`).
 
+## Pièces jointes
+
+Glisse des fichiers ou un dossier sur la bulle, ou clique sur le trombone de la barre. Si des fichiers ou un dossier sont sélectionnés dans le Finder quand tu appelles l'app, ils sont joints automatiquement ; macOS demande une fois l'autorisation de piloter le Finder, et l'option se coupe dans Réglages › Général.
+
+- Claude lit le texte, le code, les documents Word, les PDF et les images.
+- Pour un dossier, il reçoit l'arborescence et le contenu des fichiers lisibles. Les dossiers lourds comme node_modules ou .git sont ignorés, et la taille est limitée.
+- Les autres fournisseurs reçoivent le texte (PDF compris) et les images.
+
 ## Mode Agent
 
 Active le bouton ⌖ dans la barre (ou menu ✦ › Mode Agent) : ta demande devient une tâche, et Claude utilise ta souris et ton clavier pour la réaliser (outil « computer use »).
@@ -47,6 +55,14 @@ Par sécurité, le bouton ⌖ n'arme l'agent que pour la bulle en cours, et le m
   - **Demander** (par défaut) : chaque clic ou frappe est soumis à ton accord. **↩** pour autoriser, « Tout autoriser » pour le reste de la tâche, ou sa flèche › « Toujours » pour passer en automatique.
   - **Automatique** : l'agent agit librement, sans rien demander (badge AUTO dans la bulle).
 - **Échap** arrête tout, à tout moment.
+- **Pause / reprise** (déclencheur + P, réglable dans Réglages › Commandes) : l'agent s'arrête après l'action en cours et tu as la main. Écris une précision dans la bulle si tu veux, puis ↩ ou le même raccourci pour reprendre. Après une tâche terminée ou arrêtée (déclencheur + S), ce raccourci la relance avec toute la conversation. Une nouvelle consigne écrite dans la bulle continue aussi la même conversation.
+- Outils en plus des clics et du clavier :
+  - ouvrir une app par son nom ;
+  - lister les fenêtres et passer à l'une d'elles, même réduite ou sur un autre Space ;
+  - exécuter une commande sur le Mac et lire le résultat ;
+  - taper touche par touche dans une machine virtuelle ou un bureau à distance (automatique quand une VM est au premier plan) ;
+  - lire le presse-papiers et y écrire.
+- Pour un TP, l'agent ouvre le terminal ou la fenêtre de la VM, tape chaque commande, appuie sur ↩ et lit le résultat à l'écran avant de passer à la suivante. La VM doit utiliser la même disposition de clavier que le Mac.
 - Claude s'arrête et te demande avant tout paiement, envoi de message, suppression ou saisie de mot de passe. Le texte affiché à l'écran est traité comme une donnée, pas comme un ordre.
 - Il agit sur ton vrai Mac : garde un œil dessus, surtout avec « Tout autoriser ».
 - Chaque étape coûte une capture d'écran (environ 2 centimes) ; une tâche de 10 étapes coûte environ 20 à 40 centimes.

@@ -5,6 +5,7 @@ enum CommandScope: Hashable, Sendable {
     case answer     // une réponse est affichée
     case bubble     // la bulle est visible
     case approval   // l'agent attend ta validation
+    case agent      // une tâche de l'agent est en cours, en pause, ou peut être relancée
     case global     // partout
 }
 
@@ -13,7 +14,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
     // Réponse
     case copyAnswer, insertAnswer, newConversation, closeBubble
     // Agent
-    case approveAction
+    case approveAction, pauseAgent, stopAgent
     // Actions rapides (texte surligné, sinon ce qui est sous le curseur)
     case quickTranslate, quickSummarize, quickExplain, quickCorrect, quickHumanize
     // Ouvrir
@@ -33,7 +34,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         var footer: String {
             switch self {
             case .answer: return "Actifs seulement quand une réponse est affichée (Fermer : dès que la bulle est visible ; arrête aussi l'agent)."
-            case .agent: return "Actif seulement quand l'agent attend ta validation."
+            case .agent: return "Autoriser : quand l'agent attend ta validation. Pause / reprise : pendant une tâche (en pause, écris une précision dans la bulle avant de reprendre) ; après une tâche terminée ou arrêtée, la relance avec toute la conversation. Arrêter : garde la conversation pour la relancer."
             case .quick: return "Partout : sur le texte surligné, sinon sur ce qui est sous le curseur. La réponse arrive tout de suite."
             case .open: return "Partout."
             case .modes: return "Partout : active ou coupe le mode."
@@ -44,7 +45,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
     var group: Group {
         switch self {
         case .copyAnswer, .insertAnswer, .newConversation, .closeBubble: return .answer
-        case .approveAction: return .agent
+        case .approveAction, .pauseAgent, .stopAgent: return .agent
         case .quickTranslate, .quickSummarize, .quickExplain, .quickCorrect, .quickHumanize: return .quick
         case .openBar, .openHistory, .openSettings: return .open
         case .toggleHumanize, .toggleDiscreet, .togglePrivate, .toggleAgentMode: return .modes
@@ -56,6 +57,7 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .copyAnswer, .insertAnswer, .newConversation: return .answer
         case .closeBubble: return .bubble
         case .approveAction: return .approval
+        case .pauseAgent, .stopAgent: return .agent
         default: return .global
         }
     }
@@ -67,6 +69,8 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .newConversation: return "Nouvelle conversation"
         case .closeBubble: return "Fermer la bulle / arrêter l'agent"
         case .approveAction: return "Autoriser l'action proposée"
+        case .pauseAgent: return "Pause / reprise / relance de l'agent"
+        case .stopAgent: return "Arrêter l'agent"
         case .quickTranslate: return "Traduire"
         case .quickSummarize: return "Résumer"
         case .quickExplain: return "Expliquer"
@@ -89,6 +93,8 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .newConversation: return "arrow.counterclockwise"
         case .closeBubble: return "xmark"
         case .approveAction: return "checkmark.circle"
+        case .pauseAgent: return "playpause"
+        case .stopAgent: return "stop.circle"
         case .quickTranslate: return "character.bubble"
         case .quickSummarize: return "text.redaction"
         case .quickExplain: return "lightbulb"
@@ -123,6 +129,8 @@ enum Command: String, CaseIterable, Identifiable, Codable, Sendable {
         case .newConversation: return .linked(45, "N")
         case .closeBubble: return .plain(53, "Échap")
         case .approveAction: return .plain(36, "↩")
+        case .pauseAgent: return .linked(35, "P")
+        case .stopAgent: return .linked(1, "S")
         case .quickTranslate: return .linked(17, "T")
         case .quickSummarize: return .linked(15, "R")
         case .quickExplain: return .linked(14, "E")

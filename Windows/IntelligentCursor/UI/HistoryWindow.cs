@@ -33,6 +33,7 @@ internal sealed class HistoryWindow : Window
             ShowDetail();
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        SmoothScrollViewer.Tame(list);
 
         var clearAll = Form.Button("Tout effacer", () =>
         {
@@ -60,7 +61,7 @@ internal sealed class HistoryWindow : Window
         var sep = new Border { Background = Theme.Fill(0.08) };
         Grid.SetColumn(sep, 1);
         grid.Children.Add(sep);
-        var right = new ScrollViewer { Content = detail, Padding = new Thickness(28, 22, 28, 22), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var right = new SmoothScrollViewer { Content = detail, Padding = new Thickness(28, 22, 28, 22), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(right, 2);
         grid.Children.Add(right);
         Content = grid;

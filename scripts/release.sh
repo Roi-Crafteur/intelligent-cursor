@@ -41,7 +41,9 @@ if [[ -x "$DOTNET" ]]; then
   WINEXE="build/IntelligentCursor-Windows.exe"
   # Le dépôt est intégré à l'exe : les PC Windows trouvent les mises à jour sans rien régler.
   WINREPO="${REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)}"
-  "$DOTNET" publish Windows/IntelligentCursor -c Release -r win-x64 -p:Version="$VERSION" -p:UpdateRepo="$WINREPO" -o build/windows >/dev/null
+  # Icône et propriétés de version (« Détails ») : le SDK les écrit dans l'exe même depuis macOS ; la publication
+  # échoue si elles manquent (cible VerifyPublishedWin32Resources du .csproj). -v:quiet n'affiche que les erreurs/avertissements.
+  "$DOTNET" publish Windows/IntelligentCursor -c Release -r win-x64 -p:Version="$VERSION" -p:UpdateRepo="$WINREPO" -o build/windows -nologo -v:quiet
   cp build/windows/IntelligentCursor.exe "$WINEXE"
   ASSETS+=("$WINEXE")
   echo "→ Windows : $WINEXE"

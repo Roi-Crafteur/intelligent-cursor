@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Pour joindre à ta question les fichiers et dossiers sélectionnés dans le Finder.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Intelligent Cursor écoute ta question pendant que tu maintiens la touche ⌘.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

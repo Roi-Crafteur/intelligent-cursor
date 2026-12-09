@@ -109,6 +109,93 @@ enum InputController {
         }
     }
 
+    /// Tape du texte en appuyant sur les vraies touches (avec Maj / Option envoyées comme touches) :
+    /// indispensable pour les machines virtuelles et les bureaux à distance, qui ignorent le texte « inséré ».
+    static func typeKeys(_ text: String) async {
+        for ch in text {
+            if Task.isCancelled { return }
+            switch ch {
+            case "\n", "\r\n", "\r": await stroke(CGKeyCode(kVK_Return), flags: [])
+            case "\t": await stroke(CGKeyCode(kVK_Tab), flags: [])
+            default:
+                if let k = keyMap[ch] {
+                    await stroke(k.code, flags: k.flags)
+                    // Touche morte (^, ¨, `…) : une espace pour obtenir le caractère seul.
+                    if k.dead { await stroke(CGKeyCode(kVK_Space), flags: []) }
+                } else {
+                    await type(String(ch)) // absent de la disposition : inséré tel quel
+                }
+            }
+        }
+    }
+
+    /// Une frappe avec ses modificateurs enfoncés puis relâchés comme de vraies touches.
+    private static func stroke(_ code: CGKeyCode, flags: CGEventFlags) async {
+        var mods: [(CGKeyCode, CGEventFlags)] = []
+        if flags.contains(.maskShift) { mods.append((CGKeyCode(kVK_Shift), .maskShift)) }
+        if flags.contains(.maskAlternate) { mods.append((CGKeyCode(kVK_Option), .maskAlternate)) }
+        var held: CGEventFlags = []
+        for (key, flag) in mods {
+            held.insert(flag)
+            let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)
+            e?.flags = held
+            post(e)
+            try? await Task.sleep(for: .milliseconds(6))
+        }
+        let d = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
+        d?.flags = held
+        post(d)
+        try? await Task.sleep(for: .milliseconds(12))
+        let u = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
+        u?.flags = held
+        post(u)
+        for (key, flag) in mods.reversed() {
+            try? await Task.sleep(for: .milliseconds(6))
+            held.remove(flag)
+            let e = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
+            e?.flags = held
+            post(e)
+        }
+        try? await Task.sleep(for: .milliseconds(18))
+    }
+
+    /// Caractère → touche + modificateurs (aucun, Maj, Option, Maj+Option) pour la disposition active.
+    private static let keyMap: [Character: (code: CGKeyCode, flags: CGEventFlags, dead: Bool)] = {
+        var map: [Character: (code: CGKeyCode, flags: CGEventFlags, dead: Bool)] = [:]
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return map }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        let combos: [(UInt32, CGEventFlags)] = [
+            (0, []),
+            (UInt32(shiftKey >> 8) & 0xFF, .maskShift),
+            (UInt32(optionKey >> 8) & 0xFF, .maskAlternate),
+            (UInt32((shiftKey | optionKey) >> 8) & 0xFF, [.maskShift, .maskAlternate]),
+        ]
+        data.withUnsafeBytes { raw in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+            for (mods, flags) in combos {
+                for code in 0..<128 where !(65...92).contains(code) { // pas le pavé numérique
+                    var dead: UInt32 = 0
+                    var chars = [UniChar](repeating: 0, count: 4)
+                    var len = 0
+                    guard UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                         OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars) == noErr,
+                          len == 1, let c = String(utf16CodeUnits: chars, count: len).first,
+                          !c.isWhitespace || c == " " else { continue }
+                    // Même touche sans « pas de touches mortes » : rien produit → c'est une touche morte.
+                    var dead2: UInt32 = 0, len2 = 0
+                    var chars2 = [UniChar](repeating: 0, count: 4)
+                    _ = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                       0, &dead2, 4, &len2, &chars2)
+                    let isDead = len2 == 0 && dead2 != 0
+                    if let existing = map[c], !(existing.dead && !isDead) { continue }
+                    map[c] = (CGKeyCode(code), flags, isDead)
+                }
+            }
+        }
+        return map
+    }()
+
     /// Appuie sur une touche ou une combinaison : "Return", "super+c", "ctrl+shift+Tab"…
     static func key(_ combo: String, repeat count: Int = 1) async throws {
         let (code, flags) = try parse(combo)

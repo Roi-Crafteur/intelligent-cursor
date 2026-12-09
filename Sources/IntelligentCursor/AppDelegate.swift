@@ -34,13 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Contextes actifs : une commande n'est interceptée que si elle a un sens à cet instant
         // (Fermer quand la bulle est visible, Copier quand une réponse est affichée…).
         Publishers.CombineLatest4(state.$phase, state.$isStreaming, state.$answer, state.$finalAnswer)
-            .combineLatest(state.$pendingApproval)
-            .sink { [hotkeys] values, approval in
+            .combineLatest(state.$pendingApproval,
+                           Publishers.CombineLatest3(state.$agentRunning, state.$agentPaused, state.$agentCanResume))
+            .sink { [hotkeys] values, approval, agent in
                 let (phase, streaming, answer, final) = values
+                let (running, paused, canResume) = agent
                 var scopes: Set<CommandScope> = [.global]
                 if phase != .idle { scopes.insert(.bubble) }
                 if phase == .answering && !streaming && (!answer.isEmpty || final != nil) { scopes.insert(.answer) }
                 if approval != nil { scopes.insert(.approval) }
+                if running || paused || (canResume && phase != .idle) { scopes.insert(.agent) }
                 hotkeys.scopes = scopes
             }
             .store(in: &subscriptions)
@@ -61,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !ScreenCapturer.hasPermission { ScreenCapturer.requestPermission() }
         Updater.shared.start()
-        if Prefs.apiKey == nil || !HotkeyMonitor.isTrusted || !ScreenCapturer.hasPermission { showSettings() }
+        if !Provider.hasCredentials || !HotkeyMonitor.isTrusted || !ScreenCapturer.hasPermission { showSettings() }
     }
 
     /// Menu principal invisible (app de barre des menus) : indispensable pour que
@@ -180,6 +183,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .newConversation: assistant.newConversation()
         case .closeBubble: _ = assistant.escape()
         case .approveAction: _ = assistant.returnKey()
+        case .pauseAgent: assistant.pauseOrResumeAgent()
+        case .stopAgent: assistant.stopAgent()
         case .openBar: assistant.openTypingBar()
         case .openHistory: openHistory()
         case .openSettings: showSettings()

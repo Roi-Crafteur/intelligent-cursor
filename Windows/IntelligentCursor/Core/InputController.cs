@@ -162,6 +162,45 @@ internal static class InputController
         }
     }
 
+    /// Tape du texte en appuyant sur les vraies touches (Maj, AltGr…) de la disposition active.
+    /// Pour les machines virtuelles et bureaux à distance, qui ignorent les caractères « Unicode » injectés
+    /// et ne lisent que les touches physiques (codes de balayage).
+    public static async Task TypeKeystrokes(string text, CancellationToken ct = default)
+    {
+        var hkl = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), out _));
+        foreach (char c in text.Replace("\r\n", "\n"))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (c == '\n') { await Press(Vk.Return, Mods.None); continue; }
+            if (c == '\t') { await Press(Vk.Tab, Mods.None); continue; }
+            short res = VkKeyScanEx(c, hkl);
+            if (res == -1)
+            {
+                // Caractère absent du clavier (accent par touche morte…) : inséré tel quel.
+                Send(Key(0, false, true, c), Key(0, true, true, c));
+                await Task.Delay(10, ct);
+                continue;
+            }
+            int vk = res & 0xFF, shift = (res >> 8) & 0xFF;
+            var mods = new List<ushort>();
+            if ((shift & 1) != 0) mods.Add(Vk.LShift);
+            // Ctrl+Alt = AltGr : on envoie Alt droit, que la machine invitée comprend comme AltGr.
+            if ((shift & 6) == 6) mods.Add(Vk.RAlt);
+            else
+            {
+                if ((shift & 2) != 0) mods.Add(Vk.LCtrl);
+                if ((shift & 4) != 0) mods.Add(Vk.LAlt);
+            }
+            var seq = new List<INPUT>();
+            foreach (var m in mods) seq.Add(Key(m, false));
+            seq.Add(Key((ushort)vk, false));
+            seq.Add(Key((ushort)vk, true));
+            for (int i = mods.Count - 1; i >= 0; i--) seq.Add(Key(mods[i], true));
+            Send(seq.ToArray());
+            await Task.Delay(mods.Count > 0 ? 18 : 10, ct);
+        }
+    }
+
     /// Appuie sur une touche ou une combinaison : "Return", "ctrl+c", "ctrl+shift+Tab"…
     public static async Task KeyCombo(string combo, int repeat = 1)
     {

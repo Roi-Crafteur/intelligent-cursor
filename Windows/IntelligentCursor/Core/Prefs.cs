@@ -13,7 +13,7 @@ internal static class PrefKey
         Shortcut = "shortcut", VideoMode = "videoMode", Pointing = "pointing", CustomInstructions = "customInstructions",
         Discreet = "discreet", PrivateMode = "privateMode", AgentMode = "agentMode", AgentConfirm = "agentConfirm",
         WebSearch = "webSearch", ClickThrough = "clickThrough", UpdateRepo = "updateRepo", AutoUpdate = "autoUpdate",
-        Humanize = "humanize", AutoSendSelection = "autoSendSelection", AgentModel = "agentModel", AgentFast = "agentFast",
+        Humanize = "humanize", AutoSendSelection = "autoSendSelection", AgentModel = "agentModel", AgentFast = "agentFast", AttachExplorerSelection = "attachExplorerSelection",
         Bindings = "bindings";
 }
 
@@ -83,6 +83,7 @@ internal static class Prefs
         [PrefKey.AutoSendSelection] = true,
         [PrefKey.AgentModel] = "claude-opus-5-5",
         [PrefKey.AgentFast] = true,
+        [PrefKey.AttachExplorerSelection] = true,
     };
 
     private static JsonObject Load()
@@ -178,6 +179,8 @@ internal static class Prefs
     public static bool AutoUpdate => GetBool(PrefKey.AutoUpdate);
     /// Texte surligné au déclenchement → envoyé tout de suite à Claude.
     public static bool AutoSendSelection => GetBool(PrefKey.AutoSendSelection);
+    /// Fichiers / dossiers sélectionnés dans l'Explorateur au déclenchement → joints à la question.
+    public static bool AttachExplorerSelection => GetBool(PrefKey.AttachExplorerSelection);
     public static bool Humanize { get => GetBool(PrefKey.Humanize); set => Set(PrefKey.Humanize, value); }
     /// false = l'agent agit automatiquement, sans demander.
     public static bool AgentConfirm { get => GetBool(PrefKey.AgentConfirm); set => Set(PrefKey.AgentConfirm, value); }

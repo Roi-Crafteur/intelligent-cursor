@@ -87,7 +87,8 @@ internal sealed class App : Application
         state.Changed += name =>
         {
             if (name is nameof(AppState.Phase) or nameof(AppState.IsStreaming) or nameof(AppState.Answer)
-                or nameof(AppState.FinalAnswer) or nameof(AppState.PendingApproval)) UpdateScopes();
+                or nameof(AppState.FinalAnswer) or nameof(AppState.PendingApproval) or nameof(AppState.AgentRunning)
+                or nameof(AppState.AgentPaused) or nameof(AppState.AgentCanResume)) UpdateScopes();
         };
         Prefs.Changed += key =>
         {
@@ -133,6 +134,7 @@ internal sealed class App : Application
         if (state.Phase == Phase.Answering && !state.IsStreaming && (state.Answer.Length > 0 || state.FinalAnswer != null))
             scopes.Add(CommandScope.Answer);
         if (state.PendingApproval != null) scopes.Add(CommandScope.Approval);
+        if (state.AgentRunning || state.AgentPaused || (state.AgentCanResume && state.Phase != Phase.Idle)) scopes.Add(CommandScope.Agent);
         hotkeys.Scopes = scopes;
     }
 
@@ -238,6 +240,8 @@ internal sealed class App : Application
             case Command.NewConversation: assistant.NewConversation(); break;
             case Command.CloseBubble: assistant.Escape(); break;
             case Command.ApproveAction: assistant.ReturnKey(); break;
+            case Command.PauseAgent: assistant.PauseOrResumeAgent(); break;
+            case Command.StopAgent: assistant.StopAgent(); break;
             case Command.OpenBar: assistant.OpenTypingBar(); break;
             case Command.OpenHistory: OpenHistory(); break;
             case Command.OpenSettings: ShowSettings(); break;

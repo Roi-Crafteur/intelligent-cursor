@@ -106,6 +106,7 @@ internal static class Form
     public static ComboBox Picker(IEnumerable<(string Value, string Title)> options, string current, Action<string> changed)
     {
         var cb = new ComboBox { MinWidth = 220 };
+        SmoothScrollViewer.PassWheelToParent(cb);
         foreach (var (v, t) in options) cb.Items.Add(new ComboBoxItem { Content = t, Tag = v });
         cb.SelectedItem = cb.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == current) ?? cb.Items[0];
         cb.SelectionChanged += (_, _) => { if (cb.SelectedItem is ComboBoxItem i) changed((string)i.Tag); };

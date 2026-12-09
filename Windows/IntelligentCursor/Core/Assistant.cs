@@ -40,6 +40,10 @@ internal sealed class Assistant
     private CapturedFrame? lastFrame;
     private TaskCompletionSource<Decision>? approval;
     private int autoHideGeneration;
+    /// Agent de la dernière tâche (gardé pour la relancer) et pause en cours.
+    private AgentRunner? agentRunner;
+    private bool pauseRequested;
+    private TaskCompletionSource<string>? resume;
 
     public Assistant(AppState state)
     {
@@ -55,6 +59,10 @@ internal sealed class Assistant
             ToggleAgent = ToggleAgent,
             ToggleHumanize = ToggleHumanize,
             Approve = Approve,
+            Attach = paths => State.AddAttachments(paths),
+            RemoveAttachment = a => State.RemoveAttachment(a),
+            PauseAgent = PauseOrResumeAgent,
+            StopAgent = StopAgent,
         });
         speech.OnPartial = t => State.Transcript = t;
         speech.OnLevel = l => State.PushLevel(l);
@@ -77,8 +85,10 @@ internal sealed class Assistant
         ClaudeClient.WarmUp();
         Interrupt();
         Overlay.RememberForeground();
+        var files = ExplorerFiles();
         State.Reset(Phase.Listening);
         State.FollowUp = HasConversation;
+        State.AddAttachments(files);
         bool allowCopy = !Overlay.IsKey;
         var sel = SelectionReader.ReadAsync(allowCopy);
         selectionTask = sel;
@@ -128,6 +138,8 @@ internal sealed class Assistant
     /// Appui bref (ou double appui) : la barre de chat s'ouvre à côté du curseur.
     public async void Tapped()
     {
+        // Agent en pause : le double appui donne le clavier à la bulle pour écrire une précision.
+        if (State.AgentPaused) { Overlay.Open(key: true); State.FocusField++; return; }
         if (tapInFlight || State.AgentRunning) return;
         tapInFlight = true;
         try
@@ -135,15 +147,16 @@ internal sealed class Assistant
             bool bubbleOpen = State.CanType && State.Typed.Length == 0 && State.Phase != Phase.Error;
             bool allowCopy = !Overlay.IsKey;
             if (!Overlay.IsKey) Overlay.RememberForeground();
-            var sel = Prefs.AutoSendSelection && !Prefs.AgentMode ? await SelectionReader.ReadAsync(allowCopy) : null;
+            var files = Overlay.IsKey ? [] : ExplorerFiles();
+            var sel = Prefs.AutoSendSelection && !Prefs.AgentMode && files.Count == 0 ? await SelectionReader.ReadAsync(allowCopy) : null;
             // Bulle ouverte : un nouveau surlignage est envoyé ; sinon le double appui ferme la bulle.
-            if (bubbleOpen && (sel == null || sel == lastSentSelection)) { Dismiss(); return; }
-            OpenFromTap(sel);
+            if (bubbleOpen && files.Count == 0 && (sel == null || sel == lastSentSelection)) { Dismiss(); return; }
+            OpenFromTap(sel, files);
         }
         finally { tapInFlight = false; }
     }
 
-    private void OpenFromTap(string? selection)
+    private void OpenFromTap(string? selection, List<string> files)
     {
         if (!Preflight()) return;
         ClaudeClient.WarmUp();
@@ -151,6 +164,7 @@ internal sealed class Assistant
         State.Reset(Phase.Typing);
         State.FollowUp = HasConversation;
         State.Selection = selection;
+        State.AddAttachments(files);
         StartCapturing(false);
         // Du texte est surligné : appel immédiat à Claude, sans prendre le clavier de la page.
         if (Prefs.AutoSendSelection && !State.AgentArmed && State.Selection != null)
@@ -183,6 +197,12 @@ internal sealed class Assistant
 
     public void SubmitTyped(string q, string? display = null, bool forceQuestion = false)
     {
+        if (State.AgentPaused)
+        {
+            State.Typed = "";
+            ResumeAgent(q);
+            return;
+        }
         if (captureTasks.Count == 0)
         {
             // Question de suivi : nouvelle capture de l'écran (la bulle n'y apparaît pas).
@@ -225,13 +245,15 @@ internal sealed class Assistant
         {
             bool allowCopy = !Overlay.IsKey;
             if (!Overlay.IsKey) Overlay.RememberForeground();
-            var sel = await SelectionReader.ReadAsync(allowCopy);
+            var files = Overlay.IsKey ? [] : ExplorerFiles();
+            var sel = files.Count == 0 ? await SelectionReader.ReadAsync(allowCopy) : null;
             if (!Preflight()) return;
             ClaudeClient.WarmUp();
             Interrupt();
             State.Reset(Phase.Typing);
             State.FollowUp = HasConversation;
             State.Selection = sel;
+            State.AddAttachments(files);
             StartCapturing(false);
             Overlay.Present(following: false, interactive: true, key: true);
             State.FocusField++;
@@ -358,7 +380,7 @@ internal sealed class Assistant
 
     private async void Ask(string question, string? display = null, bool forceQuestion = false)
     {
-        if (State.AgentArmed && !forceQuestion) { RunAgent(question); return; }
+        if (State.AgentArmed && !forceQuestion) { RunAgent(question, resume: State.AgentCanResume && agentRunner != null); return; }
         var provider = ProviderInfo.Current;
         var apiKey = provider.Key();
         if (!provider.IsReady()) { OpenSettings(); return; }
@@ -384,6 +406,7 @@ internal sealed class Assistant
 
         var tasks = captureTasks;
         captureTasks = new();
+        var attached = State.TakeAttachments();
         var cts = new CancellationTokenSource();
         streamCts = cts;
         var ct = cts.Token;
@@ -399,14 +422,16 @@ internal sealed class Assistant
             }
             lastFrame = frames[^1];
             State.FrameCount = frames.Count;
+            var parts = await ReadAttachments(attached);
+            if (ct.IsCancellationRequested) return;
 
             if (provider != Provider.Anthropic)
             {
-                await AskCompatible(provider, apiKey, question, frames, ct);
+                await AskCompatible(provider, apiKey, question, frames, parts, ct);
                 return;
             }
             if (!HasConversation) { history.Clear(); container = null; }
-            var userMessage = new JsonObject { ["role"] = "user", ["content"] = Content(question, frames) };
+            var userMessage = new JsonObject { ["role"] = "user", ["content"] = Content(question, frames, parts) };
             // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
             var turn = new List<JsonObject> { userMessage };
             bool web = Prefs.WebSearch;
@@ -454,7 +479,8 @@ internal sealed class Assistant
 
     // MARK: - Question → autre fournisseur (API compatible OpenAI)
 
-    private async Task AskCompatible(Provider provider, string? key, string question, List<CapturedFrame> frames, CancellationToken ct)
+    private async Task AskCompatible(Provider provider, string? key, string question, List<CapturedFrame> frames,
+        List<AttachmentPart> parts, CancellationToken ct)
     {
         var model = provider.Model();
         if (model.Length == 0)
@@ -465,8 +491,9 @@ internal sealed class Assistant
         if (!HasConversation) compatHistory.Clear();
         // Pas de recherche web ici : elle passe par les outils serveur d'Anthropic.
         var system = Prompts.SystemPrompt(Prefs.CustomInstructions, false, State.Humanize);
-        var context = Context(question, frames);
-        var user = new JsonObject { ["role"] = "user", ["content"] = CompatContent(provider, context, frames) };
+        var (attachedText, attachedImages) = Attachments.CompatParts(parts);
+        var context = (attachedText.Length > 0 ? attachedText + "\n\n" : "") + Context(question, frames);
+        var user = new JsonObject { ["role"] = "user", ["content"] = CompatContent(provider, context, frames, attachedImages) };
         bool withoutImages = false;
         CompatClient.Result result;
         try
@@ -503,12 +530,14 @@ internal sealed class Assistant
         lastExchange = DateTime.Now;
     }
 
-    private static JsonNode CompatContent(Provider provider, string context, List<CapturedFrame> frames)
+    private static JsonNode CompatContent(Provider provider, string context, List<CapturedFrame> frames,
+        List<(string Mime, byte[] Data)> extraImages)
     {
         var parts = new JsonArray();
-        foreach (var f in frames)
+        var images = extraImages.Concat(frames.Select(f => (Mime: "image/jpeg", Data: f.Jpeg)));
+        foreach (var (mime, data) in images)
         {
-            var dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(f.Jpeg);
+            var dataUrl = $"data:{mime};base64," + Convert.ToBase64String(data);
             // Mistral attend l'URL directement, les autres un objet { url }.
             JsonNode image = provider == Provider.Mistral ? JsonValue.Create(dataUrl) : new JsonObject { ["url"] = dataUrl };
             parts.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = image });
@@ -554,9 +583,10 @@ internal sealed class Assistant
         else if (ClaudeClient.Str(block["type"]) == "text") State.Activity = null;
     }
 
-    private JsonArray Content(string question, List<CapturedFrame> frames)
+    private JsonArray Content(string question, List<CapturedFrame> frames, List<AttachmentPart> parts)
     {
         var blocks = new JsonArray();
+        foreach (var b in Attachments.ClaudeBlocks(parts)) blocks.Add(b);
         var start = frames[0].CapturedAt;
         for (int i = 0; i < frames.Count; i++)
         {
@@ -675,7 +705,98 @@ internal sealed class Assistant
 
     // MARK: - Mode Agent
 
-    private async void RunAgent(string task)
+    /// Fichiers / dossiers sélectionnés dans l'Explorateur au premier plan (si l'option est active).
+    private static List<string> ExplorerFiles() => Prefs.AttachExplorerSelection ? ExplorerSelection.Read() : [];
+
+    private async Task<List<AttachmentPart>> ReadAttachments(List<Attachment> attached)
+    {
+        if (attached.Count == 0) return [];
+        State.Activity = attached.Count > 1 ? $"Je lis les {attached.Count} pièces jointes…" : $"Je lis {attached[0].Name}…";
+        var parts = await Task.Run(() => Attachments.Read(attached));
+        State.Activity = null;
+        return parts;
+    }
+
+    // MARK: - Pause, arrêt et relance de l'agent
+
+    /// Raccourci Pause : en cours → pause ; en pause → reprise ; tâche finie ou arrêtée → relance.
+    public void PauseOrResumeAgent()
+    {
+        if (State.AgentPaused) { ResumeAgent(State.Typed); return; }
+        if (State.AgentRunning)
+        {
+            if (pauseRequested) return;
+            pauseRequested = true;
+            State.Narration = "Pause demandée : je m'arrête après l'action en cours…";
+            Log.Info("Agent : pause demandée");
+            return;
+        }
+        if (State.AgentCanResume && agentRunner != null && State.Phase != Phase.Idle)
+        {
+            var note = State.Typed.Trim();
+            State.Typed = "";
+            RunAgent(note, resume: true);
+        }
+    }
+
+    private void ResumeAgent(string note)
+    {
+        if (!State.AgentPaused) return;
+        Log.Info("Agent : reprise");
+        pauseRequested = false;
+        State.AgentPaused = false;
+        State.Typed = "";
+        State.Narration = note.Trim().Length > 0 ? $"Reprise : « {note.Trim()} »" : "Reprise…";
+        Overlay.ReleaseKey();      // le clavier revient à l'app où l'agent travaille
+        var r = resume;
+        resume = null;
+        r?.TrySetResult(note);
+    }
+
+    /// Appelé par l'agent avant chaque action.
+    private async Task<string?> WaitIfPaused(CancellationToken ct)
+    {
+        if (!pauseRequested) return null;
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        resume = tcs;
+        State.AgentPaused = true;
+        State.Narration = "";
+        Overlay.PassThrough = false;
+        Log.Info("Agent : en pause");
+        try { return await tcs.Task.WaitAsync(ct); }
+        finally
+        {
+            pauseRequested = false;
+            State.AgentPaused = false;
+        }
+    }
+
+    /// Arrête l'agent mais garde sa conversation : le raccourci Pause (ou une nouvelle consigne) le relance.
+    public void StopAgent()
+    {
+        if (!State.AgentRunning) return;
+        Log.Info("Agent : arrêté par l'utilisateur");
+        approval?.TrySetResult(Decision.Stop);
+        approval = null;
+        streamCts?.Cancel();
+        streamCts = null;
+        pauseRequested = false;
+        resume = null;
+        Overlay.PassThrough = false;
+        Pointer.Hide();
+        State.PendingApproval = null;
+        State.AgentPaused = false;
+        State.AgentRunning = false;
+        State.IsStreaming = false;
+        State.Narration = "";
+        State.Phase = Phase.Answering;
+        var key = Command.PauseAgent.ShortcutLabel();
+        State.Answer = "Agent arrêté." + (key != null ? $" Appuie sur {key} pour le relancer" : " Écris une consigne pour le relancer") +
+            " (tu peux d'abord écrire une précision ici).";
+        State.AgentCanResume = agentRunner != null;
+    }
+
+    private async void RunAgent(string task, bool resume = false)
     {
         if (Prefs.ApiKey is not string apiKey)
         {
@@ -683,16 +804,20 @@ internal sealed class Assistant
             else ShowError("Le mode Agent fonctionne avec Claude : ajoute aussi une clé Anthropic dans Réglages › Intelligence (tes questions resteront sur " + ProviderInfo.Current.ShortName() + ").");
             return;
         }
-        Log.Info($"Agent : nouvelle tâche ({(Prefs.AgentConfirm ? "avec validation" : "AUTOMATIQUE")})");
+        if (agentRunner == null) resume = false;
+        Log.Info(resume ? "Agent : relance" : $"Agent : nouvelle tâche ({(Prefs.AgentConfirm ? "avec validation" : "AUTOMATIQUE")})");
         StopCapturing();
-        State.Question = task;
+        State.Question = resume ? (task.Length > 0 ? task : "Continuer la tâche") : task;
         State.Answer = "";
         State.Note = null;
         State.Phase = Phase.Thinking;
         State.IsStreaming = true;
         State.IsAgentTask = true;
         State.AgentRunning = true;
-        State.ClearSteps();
+        State.AgentCanResume = false;
+        State.AgentPaused = false;
+        pauseRequested = false;
+        if (!resume) State.ClearSteps();
         State.Narration = "";
         var model = Prefs.AgentModel;
         State.ModelName = model.ShortName();
@@ -703,6 +828,7 @@ internal sealed class Assistant
 
         var tasks = captureTasks;
         captureTasks = new();
+        var attached = State.TakeAttachments();
         var tgt = target ?? ScreenTarget.UnderMouse();
         var cts = new CancellationTokenSource();
         streamCts = cts;
@@ -712,15 +838,17 @@ internal sealed class Assistant
             var frames = new List<CapturedFrame>();
             foreach (var t in tasks) if (await t is CapturedFrame f) frames.Add(f);
             if (ct.IsCancellationRequested) return;
-            if (frames.Count == 0)
+            if (frames.Count == 0 && !resume)
             {
                 State.AgentRunning = false;
                 ShowError("Impossible de capturer l'écran.");
                 return;
             }
-            var first = frames[^1];
+            var first = frames.Count > 0 ? frames[^1] : null;
+            var parts = Attachments.ClaudeBlocks(await ReadAttachments(attached)).ToList();
+            if (ct.IsCancellationRequested) return;
             State.AgentAuto = !Prefs.AgentConfirm;
-            var runner = new AgentRunner(tgt, first, Prefs.AgentConfirm)
+            var runner = resume && agentRunner != null ? agentRunner : new AgentRunner(tgt, first!, Prefs.AgentConfirm)
             {
                 OnStep = step =>
                 {
@@ -735,10 +863,14 @@ internal sealed class Assistant
                 },
                 Approve = RequestApproval,
                 SetPassThrough = on => Overlay.PassThrough = on,
+                WaitIfPaused = WaitIfPaused,
             };
+            agentRunner = runner;
             // L'agent a besoin d'un minimum de réflexion pour agir correctement.
             var effort = Prefs.Effort == "low" ? "medium" : Prefs.Effort;
-            var outcome = await runner.Run(task, apiKey, model, effort, Prefs.CustomInstructions, Prefs.AgentFast, ct);
+            var outcome = resume
+                ? await runner.Continue(task, parts, ct)
+                : await runner.Run(task, parts, apiKey, model, effort, Prefs.CustomInstructions, Prefs.AgentFast, ct);
             if (ct.IsCancellationRequested) return;
             Log.Info($"Agent : terminé ({outcome.Actions} actions{(outcome.Refused ? ", refus" : "")})");
             State.AgentRunning = false;
@@ -747,16 +879,23 @@ internal sealed class Assistant
             State.Narration = "";
             State.Answer = outcome.Summary.Length == 0 ? "C'est fait." : outcome.Summary;
             if (outcome.Refused) State.Note = "Claude a refusé d'effectuer cette tâche.";
-            Record("agent", outcome.Actions, first.Jpeg);
+            State.AgentCanResume = !outcome.Refused;
+            Record("agent", outcome.Actions, first?.Jpeg);
             ScheduleAutoHide();
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            // Arrêt depuis la demande de validation : on garde la conversation pour une relance.
+            if (State.AgentRunning && streamCts == cts) StopAgent();
+        }
         catch (Exception e)
         {
             if (ct.IsCancellationRequested) return;
             Log.Error("Agent", e);
             State.AgentRunning = false;
+            State.AgentPaused = false;
             ShowError(e is ClaudeException ? e.Message : $"L'agent s'est arrêté : {e.Message}");
+            State.AgentCanResume = true;
         }
     }
 
@@ -776,7 +915,10 @@ internal sealed class Assistant
     private void Interrupt()
     {
         Approve(Decision.Stop);
+        pauseRequested = false;
+        resume = null;
         State.AgentRunning = false;
+        State.AgentPaused = false;
         Overlay.PassThrough = false;
         streamCts?.Cancel();
         streamCts = null;

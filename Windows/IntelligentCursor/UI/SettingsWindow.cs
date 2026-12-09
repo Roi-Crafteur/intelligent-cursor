@@ -54,7 +54,7 @@ internal sealed class SettingsWindow : Window
             tabs.Children.Add(p);
         }
 
-        var scroll = new ScrollViewer
+        var scroll = new SmoothScrollViewer
         {
             Content = page,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -109,6 +109,7 @@ internal sealed class SettingsWindow : Window
             Form.ModeToggle(Icons.Eye, "Mode discret", "Interface minimale, sans animation ni voix. La réponse s'efface seule après 10 s.", PrefKey.Discreet),
             Form.ModeToggle(Icons.EyeOff, "Mode privé", "Rien n'est enregistré : ni historique, ni mémoire de conversation.", PrefKey.PrivateMode),
             Form.ModeToggle(Icons.TextCursor, "Envoi immédiat du texte surligné", "Si du texte est surligné quand tu appelles l'app (double appui, ou maintien sans parler), il part tout de suite à Claude, sans rien écrire.", PrefKey.AutoSendSelection),
+            Form.ModeToggle(Icons.Attach, "Joindre la sélection de l'Explorateur", "Si des fichiers ou un dossier sont sélectionnés dans l'Explorateur (ou sur le Bureau) quand tu appelles l'app, ils sont joints à ta question. Tu peux aussi glisser des fichiers sur la bulle.", PrefKey.AttachExplorerSelection),
             Form.ModeToggle(Icons.Agent, "Bulle traversante", "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens Maj pour cliquer sur la bulle.", PrefKey.ClickThrough),
             Form.ModeToggle(Icons.Globe, "Recherche web et API gratuites", "Pour l'actualité, la météo, les cours, Wikipédia… Claude ne cherche que si l'écran ne suffit pas (~0,01 $ par recherche web, API publiques gratuites).", PrefKey.WebSearch)));
 
@@ -263,6 +264,7 @@ internal sealed class SettingsWindow : Window
 
         // Modèle : saisie libre, ou choisi dans la liste du fournisseur.
         var model = new ComboBox { IsEditable = true, MinWidth = 300, IsTextSearchEnabled = false };
+        SmoothScrollViewer.PassWheelToParent(model);
         if (p.DefaultModel() is { Length: > 0 } suggestion) model.Items.Add(suggestion);
         model.Text = p.Model();
         model.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,

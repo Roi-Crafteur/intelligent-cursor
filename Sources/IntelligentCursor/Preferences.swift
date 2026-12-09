@@ -21,6 +21,7 @@ enum PrefKey {
     static let autoUpdate = "autoUpdate"
     static let humanize = "humanize"
     static let autoSendSelection = "autoSendSelection"
+    static let attachFinderSelection = "attachFinderSelection"
     static let agentModel = "agentModel"
     static let agentFast = "agentFast"
     static let bindings = "bindings"
@@ -71,6 +72,7 @@ enum Prefs {
             PrefKey.autoUpdate: true,
             PrefKey.humanize: false,
             PrefKey.autoSendSelection: true,
+            PrefKey.attachFinderSelection: true,
             PrefKey.agentModel: ModelChoice.opus.rawValue,
             PrefKey.agentFast: true,
         ])
@@ -108,6 +110,8 @@ enum Prefs {
     static var autoUpdate: Bool { d.bool(forKey: PrefKey.autoUpdate) }
     /// Texte surligné au déclenchement → envoyé tout de suite à Claude.
     static var autoSendSelection: Bool { d.bool(forKey: PrefKey.autoSendSelection) }
+    /// Fichiers / dossiers sélectionnés dans le Finder au déclenchement → joints à la question.
+    static var attachFinderSelection: Bool { d.bool(forKey: PrefKey.attachFinderSelection) }
     /// Style « Humanize » : réponses courtes, naturelles, un peu approximatives.
     static var humanize: Bool {
         get { d.bool(forKey: PrefKey.humanize) }
@@ -160,7 +164,7 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func set(_ value: String, account: String) {
+    static func set(_ value: String, account: String, label: String = "Intelligent Cursor — clé API Anthropic") {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -170,7 +174,7 @@ enum Keychain {
         guard !value.isEmpty else { return }
         var add = base
         add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrLabel as String] = "Intelligent Cursor — clé API Anthropic"
+        add[kSecAttrLabel as String] = label
         let status = SecItemAdd(add as CFDictionary, nil)
         if status != errSecSuccess { log.error("Trousseau : écriture impossible (\(status, privacy: .public))") }
     }

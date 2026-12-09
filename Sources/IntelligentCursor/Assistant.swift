@@ -19,6 +19,8 @@ final class Assistant {
 
     /// Historique de la conversation (ajout seulement), pour les questions de suivi.
     private var history: [[String: Any]] = []
+    /// Même chose pour les autres fournisseurs (format Chat Completions, sans les captures des tours précédents).
+    private var compatHistory: [[String: Any]] = []
     private var lastExchange = Date.distantPast
     private static let followUpWindow: TimeInterval = 180
     private static let maxTurns = 6
@@ -34,6 +36,10 @@ final class Assistant {
     private var lastFrame: CapturedFrame?
     private var approvalContinuation: CheckedContinuation<AgentRunner.Decision, Never>?
     private var autoHideGeneration = 0
+    /// Agent de la dernière tâche (gardé pour la relancer) et pause en cours.
+    private var agentRunner: AgentRunner?
+    private var pauseRequested = false
+    private var resumeContinuation: CheckedContinuation<String?, Never>?
 
     init(state: AppState) {
         self.state = state
@@ -46,15 +52,24 @@ final class Assistant {
             newConversation: { [weak self] in self?.newConversation() },
             toggleAgent: { [weak self] in self?.toggleAgent() },
             toggleHumanize: { [weak self] in self?.toggleHumanize() },
-            approve: { [weak self] d in self?.approve(d) }
+            approve: { [weak self] d in self?.approve(d) },
+            attach: { [weak self] urls in self?.attach(urls) },
+            pickAttachments: { [weak self] in self?.pickAttachments() },
+            removeAttachment: { [weak self] a in self?.state.attachments.removeAll { $0 == a } },
+            pauseAgent: { [weak self] in self?.pauseOrResumeAgent() },
+            stopAgent: { [weak self] in self?.stopAgent() }
         ))
         speech.onPartial = { [weak self] t in self?.state.transcript = t }
         speech.onLevel = { [weak self] l in self?.state.push(level: l) }
     }
 
     private var hasConversation: Bool {
-        !Prefs.privateMode && !history.isEmpty && Date().timeIntervalSince(lastExchange) < Self.followUpWindow
-            && history.count < Self.maxTurns * 2
+        !Prefs.privateMode && !activeHistory.isEmpty && Date().timeIntervalSince(lastExchange) < Self.followUpWindow
+            && activeHistory.count < Self.maxTurns * 2
+    }
+
+    private var activeHistory: [[String: Any]] {
+        Provider.current == .anthropic ? history : compatHistory
     }
 
     // MARK: - Déclencheurs
@@ -66,8 +81,10 @@ final class Assistant {
         guard preflight() else { return }
         ClaudeClient.warmUp()
         interrupt()
+        let files = finderFiles()
         state.reset(to: .listening)
         state.followUp = hasConversation
+        state.addAttachments(files)
         let allowCopy = !overlay.panel.isKeyWindow
         selectionTask = Task { await SelectionReader.read(allowCopy: allowCopy) }
         Task { [weak self] in
@@ -121,26 +138,30 @@ final class Assistant {
 
     /// Appui bref (ou double appui) : la barre de chat s'ouvre à côté du curseur.
     func tapped() {
+        // Agent en pause : le double appui donne le clavier à la bulle pour écrire une précision.
+        if state.agentPaused { overlay.open(key: true); state.focusField += 1; return }
         guard !tapInFlight, !state.agentRunning else { return }
         tapInFlight = true
         let bubbleOpen = state.canType && state.typed.isEmpty && state.phase != .error
         let allowCopy = !overlay.panel.isKeyWindow
+        let files = overlay.panel.isKeyWindow ? [] : finderFiles()
         Task {
             defer { tapInFlight = false }
-            let sel = Prefs.autoSendSelection && !Prefs.agentMode ? await SelectionReader.read(allowCopy: allowCopy) : nil
+            let sel = Prefs.autoSendSelection && !Prefs.agentMode && files.isEmpty ? await SelectionReader.read(allowCopy: allowCopy) : nil
             // Bulle ouverte : un nouveau surlignage est envoyé ; sinon le double appui ferme la bulle.
-            if bubbleOpen && (sel == nil || sel == lastSentSelection) { dismiss(); return }
-            openFromTap(selection: sel)
+            if bubbleOpen && files.isEmpty && (sel == nil || sel == lastSentSelection) { dismiss(); return }
+            openFromTap(selection: sel, files: files)
         }
     }
 
-    private func openFromTap(selection: String?) {
+    private func openFromTap(selection: String?, files: [URL]) {
         guard preflight() else { return }
         ClaudeClient.warmUp()
         interrupt()
         state.reset(to: .typing)
         state.followUp = hasConversation
         state.selection = selection
+        state.addAttachments(files)
         startCapturing(video: false)
         // Du texte est surligné : appel immédiat à Claude, sans prendre le clavier de la page.
         if Prefs.autoSendSelection, !state.agentArmed, state.selection != nil {
@@ -174,6 +195,11 @@ final class Assistant {
     }
 
     func submitTyped(_ q: String, display: String? = nil, forceQuestion: Bool = false) {
+        if state.agentPaused {
+            state.typed = ""
+            resumeAgent(note: q)
+            return
+        }
         if captureTasks.isEmpty {
             // Question de suivi : nouvelle capture de l'écran (la bulle n'y apparaît pas).
             target = ScreenTarget.underMouse()
@@ -208,15 +234,17 @@ final class Assistant {
         guard !tapInFlight, !state.agentRunning else { return }
         tapInFlight = true
         let allowCopy = !overlay.panel.isKeyWindow
+        let files = overlay.panel.isKeyWindow ? [] : finderFiles()
         Task {
             defer { tapInFlight = false }
-            let sel = await SelectionReader.read(allowCopy: allowCopy)
+            let sel = files.isEmpty ? await SelectionReader.read(allowCopy: allowCopy) : nil
             guard preflight() else { return }
             ClaudeClient.warmUp()
             interrupt()
             state.reset(to: .typing)
             state.followUp = hasConversation
             state.selection = sel
+            state.addAttachments(files)
             startCapturing(video: false)
             overlay.present(following: false, interactive: true, key: true)
             state.focusField += 1
@@ -282,6 +310,7 @@ final class Assistant {
 
     func newConversation() {
         history.removeAll()
+        compatHistory.removeAll()
         container = nil
         lastExchange = .distantPast
         state.followUp = false
@@ -291,8 +320,8 @@ final class Assistant {
     // MARK: - Capture
 
     private func preflight() -> Bool {
-        guard Prefs.apiKey != nil else {
-            log.error("Pas de clé API")
+        guard Provider.hasCredentials else {
+            log.error("Pas de clé API (\(Provider.current.shortName, privacy: .public))")
             openSettings()
             return false
         }
@@ -339,8 +368,11 @@ final class Assistant {
     // MARK: - Question → Claude
 
     private func ask(_ question: String, display: String? = nil, forceQuestion: Bool = false) {
-        if state.agentArmed && !forceQuestion { runAgent(question); return }
-        guard let apiKey = Prefs.apiKey else { openSettings(); return }
+        if state.agentArmed && !forceQuestion { runAgent(question, resume: state.agentCanResume && agentRunner != nil); return }
+        let provider = Provider.current
+        let providerKey = provider.key
+        guard provider.isReady else { openSettings(); return }
+        let apiKey = providerKey ?? ""
         stopCapturing()
         state.question = display ?? question
         state.finalAnswer = nil
@@ -350,7 +382,7 @@ final class Assistant {
         state.phase = .thinking
         state.isStreaming = true
         let model = Prefs.model
-        state.modelName = model.shortName
+        state.modelName = provider == .anthropic ? model.shortName : provider.modelLabel
         overlay.open(key: false)
         // Question envoyée : la bulle rend le clavier à l'app (la page retrouve le focus)
         // et redevient traversante pour la souris. ⌥-clic sur la barre pour une question de suivi.
@@ -363,6 +395,7 @@ final class Assistant {
 
         let tasks = captureTasks
         captureTasks.removeAll()
+        let attached = state.takeAttachments()
         streamTask = Task {
             var frames: [CapturedFrame] = []
             for t in tasks { if let f = await t.value { frames.append(f) } }
@@ -373,9 +406,15 @@ final class Assistant {
             }
             lastFrame = last
             state.frameCount = frames.count
+            let parts = await readAttachments(attached)
+            guard !Task.isCancelled else { return }
 
+            if provider != .anthropic {
+                await askCompatible(provider: provider, key: providerKey, question: question, frames: frames, parts: parts)
+                return
+            }
             if !hasConversation { history.removeAll(); container = nil }
-            let userMessage: [String: Any] = ["role": "user", "content": content(for: question, frames: frames)]
+            let userMessage: [String: Any] = ["role": "user", "content": Attachments.claudeBlocks(parts) + content(for: question, frames: frames)]
             // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
             var turn: [[String: Any]] = [userMessage]
             let web = Prefs.webSearch
@@ -469,6 +508,12 @@ final class Assistant {
                 "type": "base64", "media_type": "image/jpeg", "data": f.jpeg.base64EncodedString(),
             ]])
         }
+        blocks.append(["type": "text", "text": context(for: question, frames: frames)])
+        return blocks
+    }
+
+    /// Texte joint aux captures : taille, position de la souris, sélection, puis la question.
+    private func context(for question: String, frames: [CapturedFrame]) -> String {
         let last = frames.last!
         var context = "Last screenshot size: \(Int(last.pixelSize.width))x\(Int(last.pixelSize.height)) px."
         if let c = last.cursorInImage {
@@ -478,8 +523,74 @@ final class Assistant {
         if let sel = state.selection {
             context += "\n\nText currently selected by the user in the frontmost app (\"this\", \"ça\" refers to it):\n<selected_text>\n\(sel)\n</selected_text>"
         }
-        blocks.append(["type": "text", "text": "\(context)\n\nQuestion: \(question)"])
-        return blocks
+        return "\(context)\n\nQuestion: \(question)"
+    }
+
+    // MARK: - Question → autre fournisseur (API compatible OpenAI)
+
+    private func askCompatible(provider: Provider, key: String?, question: String, frames: [CapturedFrame],
+                               parts: [AttachmentPart]) async {
+        let model = provider.model
+        guard !model.isEmpty else {
+            show(error: "Choisis un modèle \(provider.shortName) dans Réglages › Intelligence.")
+            return
+        }
+        if !hasConversation { compatHistory.removeAll() }
+        // Pas de recherche web ici : elle passe par les outils serveur d'Anthropic.
+        let system = Self.systemPrompt(custom: Prefs.customInstructions, web: false, humanize: state.humanize)
+        let attached = Attachments.compatParts(parts)
+        let text = (attached.text.isEmpty ? "" : attached.text + "\n\n") + context(for: question, frames: frames)
+        let pictures = attached.images + frames.map { (mime: "image/jpeg", data: $0.jpeg) }
+        var images: [[String: Any]] = pictures.map { p in
+            let url = "data:\(p.mime);base64,\(p.data.base64EncodedString())"
+            // Mistral attend l'URL directement, les autres un objet { url }.
+            let image: Any = provider == .mistral ? url : ["url": url]
+            return ["type": "image_url", "image_url": image]
+        }
+        images.append(["type": "text", "text": text])
+        var user: [String: Any] = ["role": "user", "content": images]
+        var withoutImages = false
+        let onText: @MainActor (String) -> Void = { [weak self] delta in self?.receive(delta) }
+        do {
+            var result: CompatClient.Result
+            do {
+                result = try await CompatClient.stream(provider: provider, key: key, model: model, system: system,
+                                                       messages: compatHistory + [user], onText: onText)
+            } catch let e as ProviderError where e.imagesRejected && rawAnswer.isEmpty && !Task.isCancelled {
+                // Modèle sans vision : on repose la question sans la capture d'écran.
+                log.notice("\(provider.shortName, privacy: .public) : images refusées, nouvel essai sans capture")
+                withoutImages = true
+                user["content"] = text + "\n\n(No screenshot: this model cannot read images. Answer from the question alone and do not output point tags.)"
+                result = try await CompatClient.stream(provider: provider, key: key, model: model, system: system,
+                                                       messages: compatHistory + [user], onText: onText)
+            }
+            guard !Task.isCancelled else { return }
+            state.activity = nil
+            state.isStreaming = false
+            if state.phase == .thinking { state.phase = .answering }
+            guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                show(error: "\(provider.shortName) n'a rien répondu (\(result.finishReason ?? "réponse vide")). Essaie un autre modèle.")
+                return
+            }
+            if speaks { speaker.update(with: Self.spoken(state.answer, state.finalAnswer), language: Prefs.language, final: true) }
+            scheduleAutoHide()
+            if withoutImages {
+                state.note = "Ce modèle ne lit pas les images : réponse sans capture d'écran. Choisis un modèle « vision » pour qu'il voie ton écran."
+            } else if result.finishReason == "length" {
+                state.note = "Réponse coupée (limite de longueur du modèle)."
+            }
+            record(.question, captures: state.frameCount, screenshot: lastFrame?.jpeg)
+            guard !state.privateMode else { return }
+            // Historique sans images : les tours suivants envoient leur propre capture.
+            compatHistory.append(["role": "user", "content": text])
+            compatHistory.append(["role": "assistant", "content": result.text])
+            lastExchange = Date()
+        } catch is CancellationError {
+        } catch let e as URLError where e.code == .cancelled {
+        } catch {
+            guard !Task.isCancelled else { return }
+            show(error: error.localizedDescription)
+        }
     }
 
     private func receive(_ delta: String) {
@@ -564,18 +675,136 @@ final class Assistant {
 
     // MARK: - Mode Agent
 
-    private func runAgent(_ task: String) {
-        guard let apiKey = Prefs.apiKey else { openSettings(); return }
-        log.notice("Agent : nouvelle tâche (\(Prefs.agentConfirm ? "avec validation" : "AUTOMATIQUE", privacy: .public))")
+    // MARK: - Pièces jointes
+
+    /// Fichiers / dossiers sélectionnés dans le Finder au premier plan (si l'option est active).
+    private func finderFiles() -> [URL] { Prefs.attachFinderSelection ? FinderSelection.read() : [] }
+
+    private func attach(_ urls: [URL]) {
+        state.addAttachments(urls)
+        if state.canType { overlay.open(key: true); state.focusField += 1 }
+    }
+
+    /// Trombone : choisir des fichiers ou des dossiers.
+    private func pickAttachments() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Joindre"
+        panel.message = "Fichiers ou dossiers à joindre à ta question"
+        panel.level = .popUpMenu
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] response in
+            onMainThread {
+                guard let self else { return }
+                if response == .OK { self.state.addAttachments(panel.urls) }
+                if self.state.canType { self.overlay.open(key: true); self.state.focusField += 1 }
+            }
+        }
+    }
+
+    private func readAttachments(_ attached: [Attachment]) async -> [AttachmentPart] {
+        guard !attached.isEmpty else { return [] }
+        state.activity = attached.count > 1 ? "Je lis les \(attached.count) pièces jointes…" : "Je lis \(attached[0].name)…"
+        let parts = await Task.detached(priority: .userInitiated) { Attachments.read(attached) }.value
+        state.activity = nil
+        return parts
+    }
+
+    // MARK: - Pause, arrêt et relance de l'agent
+
+    /// Raccourci Pause : en cours → pause ; en pause → reprise ; tâche finie ou arrêtée → relance.
+    func pauseOrResumeAgent() {
+        if state.agentPaused { resumeAgent(note: state.typed); return }
+        if state.agentRunning {
+            guard !pauseRequested else { return }
+            pauseRequested = true
+            state.narration = "Pause demandée : je m'arrête après l'action en cours…"
+            log.notice("Agent : pause demandée")
+            return
+        }
+        if state.agentCanResume, agentRunner != nil, state.phase != .idle {
+            let note = state.typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            state.typed = ""
+            runAgent(note, resume: true)
+        }
+    }
+
+    private func resumeAgent(note: String) {
+        guard state.agentPaused else { return }
+        log.notice("Agent : reprise")
+        pauseRequested = false
+        state.agentPaused = false
+        state.typed = ""
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        state.narration = n.isEmpty ? "Reprise…" : "Reprise : « \(n) »"
+        overlay.releaseKey()      // le clavier revient à l'app où l'agent travaille
+        resumeContinuation?.resume(returning: note)
+        resumeContinuation = nil
+    }
+
+    /// Appelé par l'agent avant chaque action.
+    private func waitIfPaused() async throws -> String? {
+        guard pauseRequested else { return nil }
+        state.agentPaused = true
+        state.narration = ""
+        overlay.passThrough = false
+        log.notice("Agent : en pause")
+        let note = await withCheckedContinuation { resumeContinuation = $0 }
+        pauseRequested = false
+        state.agentPaused = false
+        try Task.checkCancellation()
+        guard let note else { throw CancellationError() }
+        return note
+    }
+
+    /// Arrête l'agent mais garde sa conversation : le raccourci Pause (ou une nouvelle consigne) le relance.
+    func stopAgent() {
+        guard state.agentRunning else { return }
+        log.notice("Agent : arrêté par l'utilisateur")
+        streamTask?.cancel()
+        streamTask = nil
+        approvalContinuation?.resume(returning: .stop)
+        approvalContinuation = nil
+        resumeContinuation?.resume(returning: nil)
+        resumeContinuation = nil
+        pauseRequested = false
+        overlay.passThrough = false
+        pointer.hide()
+        state.pendingApproval = nil
+        state.agentPaused = false
+        state.agentRunning = false
+        state.isStreaming = false
+        state.narration = ""
+        state.phase = .answering
+        let key = Command.pauseAgent.shortcutLabel
+        state.answer = "Agent arrêté." + (key.map { " Appuie sur \($0) pour le relancer" } ?? " Écris une consigne pour le relancer")
+            + " (tu peux d'abord écrire une précision ici)."
+        state.agentCanResume = agentRunner != nil
+    }
+
+    private func runAgent(_ task: String, resume: Bool = false) {
+        let resume = resume && agentRunner != nil
+        guard let apiKey = Prefs.apiKey else {
+            if Provider.current == .anthropic { openSettings() } else {
+                show(error: "Le mode Agent fonctionne avec Claude : ajoute aussi une clé Anthropic dans Réglages › Intelligence (tes questions resteront sur \(Provider.current.shortName)).")
+            }
+            return
+        }
+        log.notice("\(resume ? "Agent : relance" : "Agent : nouvelle tâche (\(Prefs.agentConfirm ? "avec validation" : "AUTOMATIQUE"))", privacy: .public)")
         stopCapturing()
-        state.question = task
+        state.question = resume ? (task.isEmpty ? "Continuer la tâche" : task) : task
         state.answer = ""
         state.note = nil
         state.phase = .thinking
         state.isStreaming = true
         state.isAgentTask = true
         state.agentRunning = true
-        state.agentSteps = []
+        state.agentCanResume = false
+        state.agentPaused = false
+        pauseRequested = false
+        if !resume { state.agentSteps = [] }
         state.narration = ""
         let model = Prefs.agentModel
         state.modelName = model.shortName
@@ -586,17 +815,29 @@ final class Assistant {
 
         let tasks = captureTasks
         captureTasks.removeAll()
+        let attached = state.takeAttachments()
         let target = self.target ?? ScreenTarget.underMouse()
         streamTask = Task {
             var frames: [CapturedFrame] = []
             for t in tasks { if let f = await t.value { frames.append(f) } }
             guard !Task.isCancelled else { return }
-            guard let first = frames.last, let target else {
-                show(error: "Impossible de capturer l'écran. Vérifie l'autorisation « Enregistrement de l'écran ».")
-                return
+            let first = frames.last
+            let runner: AgentRunner
+            if resume, let existing = agentRunner {
+                runner = existing
+            } else {
+                guard let first, let target else {
+                    state.agentRunning = false
+                    show(error: "Impossible de capturer l'écran. Vérifie l'autorisation « Enregistrement de l'écran ».")
+                    return
+                }
+                runner = AgentRunner(target: target, firstFrame: first, confirmEachAction: Prefs.agentConfirm)
             }
+            let parts = Attachments.claudeBlocks(await readAttachments(attached))
+            guard !Task.isCancelled else { return }
             state.agentAuto = !Prefs.agentConfirm
-            let runner = AgentRunner(target: target, firstFrame: first, confirmEachAction: Prefs.agentConfirm)
+            agentRunner = runner
+            runner.waitIfPaused = { [weak self] in try await self?.waitIfPaused() }
             runner.onStep = { [weak self] step in
                 guard let self else { return }
                 if self.state.phase == .thinking { self.state.phase = .answering }
@@ -616,8 +857,10 @@ final class Assistant {
             do {
                 // L'agent a besoin d'un minimum de réflexion pour agir correctement.
                 let effort = Prefs.effort == "low" ? "medium" : Prefs.effort
-                let out = try await runner.run(task: task, apiKey: apiKey, model: model, effort: effort,
-                                               custom: Prefs.customInstructions, fast: Prefs.agentFast)
+                let out = resume
+                    ? try await runner.resume(instruction: task, attachments: parts)
+                    : try await runner.run(task: task, attachments: parts, apiKey: apiKey, model: model, effort: effort,
+                                           custom: Prefs.customInstructions, fast: Prefs.agentFast)
                 guard !Task.isCancelled else { return }
                 log.notice("Agent : terminé (\(out.actions, privacy: .public) actions\(out.refused ? ", refus" : "", privacy: .public))")
                 state.agentRunning = false
@@ -626,14 +869,19 @@ final class Assistant {
                 state.narration = ""
                 state.answer = out.summary.isEmpty ? "C'est fait." : out.summary
                 if out.refused { state.note = "Claude a refusé d'effectuer cette tâche." }
-                record(.agent, captures: out.actions, screenshot: first.jpeg)
+                state.agentCanResume = !out.refused
+                record(.agent, captures: out.actions, screenshot: first?.jpeg)
                 scheduleAutoHide()
             } catch is CancellationError {
+                // Arrêt depuis la demande de validation : on garde la conversation pour une relance.
+                if !Task.isCancelled && state.agentRunning { stopAgent() }
             } catch let e as URLError where e.code == .cancelled {
             } catch {
                 guard !Task.isCancelled else { return }
                 state.agentRunning = false
+                state.agentPaused = false
                 show(error: error.localizedDescription)
+                state.agentCanResume = true
             }
         }
     }
@@ -650,7 +898,11 @@ final class Assistant {
 
     private func interrupt() {
         approve(.stop)
+        pauseRequested = false
+        resumeContinuation?.resume(returning: nil)
+        resumeContinuation = nil
         state.agentRunning = false
+        state.agentPaused = false
         overlay.passThrough = false
         streamTask?.cancel()
         streamTask = nil

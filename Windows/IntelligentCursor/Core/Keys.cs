@@ -196,13 +196,13 @@ internal sealed record Shortcut(int? KeyCode, Mods Modifiers, int? ModifierKeyCo
 }
 
 /// Quand une commande est active.
-internal enum CommandScope { Answer, Bubble, Approval, Global }
+internal enum CommandScope { Answer, Bubble, Approval, Agent, Global }
 
 /// Toutes les actions configurables (Réglages › Commandes).
 internal enum Command
 {
     CopyAnswer, InsertAnswer, NewConversation, CloseBubble,
-    ApproveAction,
+    ApproveAction, PauseAgent, StopAgent,
     QuickTranslate, QuickSummarize, QuickExplain, QuickCorrect, QuickHumanize,
     OpenBar, OpenHistory, OpenSettings,
     ToggleHumanize, ToggleDiscreet, TogglePrivate, ToggleAgentMode,
@@ -232,7 +232,7 @@ internal static class CommandInfo
     public static string Footer(this CommandGroup g) => g switch
     {
         CommandGroup.Answer => "Actifs seulement quand une réponse est affichée (Fermer : dès que la bulle est visible ; arrête aussi l'agent).",
-        CommandGroup.Agent => "Actif seulement quand l'agent attend ta validation.",
+        CommandGroup.Agent => "Autoriser : quand l'agent attend ta validation. Pause / reprise : pendant une tâche (en pause, écris une précision dans la bulle avant de reprendre) ; après une tâche terminée ou arrêtée, la relance avec toute la conversation. Arrêter : garde la conversation pour la relancer.",
         CommandGroup.Quick => "Partout : sur le texte surligné, sinon sur ce qui est sous le curseur. La réponse arrive tout de suite.",
         CommandGroup.Open => "Partout.",
         _ => "Partout : active ou coupe le mode.",
@@ -241,7 +241,7 @@ internal static class CommandInfo
     public static CommandGroup Group(this Command c) => c switch
     {
         Command.CopyAnswer or Command.InsertAnswer or Command.NewConversation or Command.CloseBubble => CommandGroup.Answer,
-        Command.ApproveAction => CommandGroup.Agent,
+        Command.ApproveAction or Command.PauseAgent or Command.StopAgent => CommandGroup.Agent,
         Command.QuickTranslate or Command.QuickSummarize or Command.QuickExplain or Command.QuickCorrect or Command.QuickHumanize => CommandGroup.Quick,
         Command.OpenBar or Command.OpenHistory or Command.OpenSettings => CommandGroup.Open,
         _ => CommandGroup.Modes,
@@ -252,6 +252,7 @@ internal static class CommandInfo
         Command.CopyAnswer or Command.InsertAnswer or Command.NewConversation => CommandScope.Answer,
         Command.CloseBubble => CommandScope.Bubble,
         Command.ApproveAction => CommandScope.Approval,
+        Command.PauseAgent or Command.StopAgent => CommandScope.Agent,
         _ => CommandScope.Global,
     };
 
@@ -262,6 +263,8 @@ internal static class CommandInfo
         Command.NewConversation => "Nouvelle conversation",
         Command.CloseBubble => "Fermer la bulle / arrêter l'agent",
         Command.ApproveAction => "Autoriser l'action proposée",
+        Command.PauseAgent => "Pause / reprise / relance de l'agent",
+        Command.StopAgent => "Arrêter l'agent",
         Command.QuickTranslate => "Traduire",
         Command.QuickSummarize => "Résumer",
         Command.QuickExplain => "Expliquer",
@@ -283,6 +286,8 @@ internal static class CommandInfo
         Command.NewConversation => Icons.Refresh,
         Command.CloseBubble => Icons.Close,
         Command.ApproveAction => Icons.CheckCircle,
+        Command.PauseAgent => Icons.Pause,
+        Command.StopAgent => Icons.Stop,
         Command.QuickTranslate => Icons.Translate,
         Command.QuickSummarize => Icons.Summarize,
         Command.QuickExplain => Icons.Lightbulb,
@@ -315,6 +320,8 @@ internal static class CommandInfo
         Command.NewConversation => KeyBinding.Linked('N', "N"),
         Command.CloseBubble => KeyBinding.Plain(Vk.Escape, "Échap"),
         Command.ApproveAction => KeyBinding.Plain(Vk.Return, "Entrée"),
+        Command.PauseAgent => KeyBinding.Linked('P', "P"),
+        Command.StopAgent => KeyBinding.Linked('S', "S"),
         Command.QuickTranslate => KeyBinding.Linked('T', "T"),
         Command.QuickSummarize => KeyBinding.Linked('R', "R"),
         Command.QuickExplain => KeyBinding.Linked('E', "E"),

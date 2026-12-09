@@ -20,7 +20,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @State private var tab: SettingsTab =
         (!HotkeyMonitor.isTrusted || !ScreenCapturer.hasPermission) ? .permissions
-        : (Prefs.apiKey == nil ? .intelligence : .general)
+        : (!Provider.hasCredentials ? .intelligence : .general)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -91,6 +91,7 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.agentFast) private var agentFast = true
     @AppStorage(PrefKey.webSearch) private var webSearch = true
     @AppStorage(PrefKey.autoSendSelection) private var autoSendSelection = true
+    @AppStorage(PrefKey.attachFinderSelection) private var attachFinderSelection = true
     @AppStorage(PrefKey.clickThrough) private var clickThrough = true
     @AppStorage(PrefKey.updateRepo) private var updateRepo = ""
     @AppStorage(PrefKey.autoUpdate) private var autoUpdate = true
@@ -105,6 +106,8 @@ private struct GeneralSettings: View {
                            detail: "Rien n'est enregistré : ni historique, ni mémoire de conversation.")
                 ModeToggle(isOn: $autoSendSelection, symbol: "text.cursor", title: "Envoi immédiat du texte surligné",
                            detail: "Si du texte est surligné quand tu appelles l'app (double appui, ou maintien sans parler), il part tout de suite à Claude, sans rien écrire.")
+                ModeToggle(isOn: $attachFinderSelection, symbol: "paperclip", title: "Joindre la sélection du Finder",
+                           detail: "Si des fichiers ou un dossier sont sélectionnés dans le Finder quand tu appelles l'app, ils sont joints à ta question (macOS demande une fois l'autorisation). Tu peux aussi glisser des fichiers sur la bulle.")
                 ModeToggle(isOn: $clickThrough, symbol: "cursorarrow.motionlines", title: "Bulle traversante",
                            detail: "La souris passe à travers la bulle : la page dessous ne voit jamais le curseur la quitter. Maintiens ⌥ pour cliquer sur la bulle.")
                 ModeToggle(isOn: $webSearch, symbol: "globe", title: "Recherche web et API gratuites",
@@ -189,41 +192,40 @@ private struct IntelligenceSettings: View {
     @AppStorage(PrefKey.effort) private var effort = "low"
     @AppStorage(PrefKey.customInstructions) private var custom = ""
     @AppStorage(PrefKey.humanize) private var humanize = false
-    @State private var apiKey = Prefs.apiKey ?? ""
-    @State private var stored = Prefs.apiKey != nil
-    @State private var justSaved = false
+    @AppStorage(Provider.prefKey) private var providerID = Provider.anthropic.rawValue
+
+    private var provider: Provider { Provider(rawValue: providerID) ?? .anthropic }
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 8) {
-                    SecureField("Clé API", text: $apiKey, prompt: Text("sk-ant-…"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(save)
-                    Button {
-                        if let s = NSPasteboard.general.string(forType: .string) {
-                            apiKey = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
-                    } label: {
-                        Image(systemName: "doc.on.clipboard")
-                    }
-                    .help("Coller depuis le presse-papiers")
-                    Button(justSaved ? "Enregistrée" : "Enregistrer", action: save)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                HStack(spacing: 6) {
-                    Circle().fill(stored ? Color.green : Color.orange).frame(width: 7, height: 7)
-                    Text(stored ? "Clé enregistrée dans le Trousseau" : "Colle ta clé puis clique sur Enregistrer")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Link("Créer une clé", destination: URL(string: "https://platform.claude.com/settings/keys")!)
-                        .font(.system(size: 11.5))
+                Picker("Répondre avec", selection: $providerID) {
+                    ForEach(Provider.allCases) { Text($0.label).tag($0.rawValue) }
                 }
             } header: {
-                Text("Clé API Anthropic")
+                Text("Fournisseur")
+            } footer: {
+                Text("Claude a toutes les fonctions. Les autres répondent à tes questions et voient ton écran si le modèle lit les images ; la recherche web et le mode Agent restent avec Claude (clé Anthropic).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            ProviderKeySection(provider: provider).id("key-\(providerID)")
+
+            if provider == .anthropic {
+                Section("Modèle") {
+                    Picker("Modèle", selection: $model) {
+                        ForEach(ModelChoice.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    Picker("Réflexion", selection: $effort) {
+                        Text("Rapide").tag("low")
+                        Text("Équilibrée").tag("medium")
+                        Text("Approfondie").tag("high")
+                    }
+                    .pickerStyle(.segmented)
+                }
+            } else {
+                ProviderModelSection(provider: provider).id("model-\(providerID)")
             }
 
             Section {
@@ -278,17 +280,6 @@ private struct IntelligenceSettings: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Modèle") {
-                Picker("Modèle", selection: $model) {
-                    ForEach(ModelChoice.allCases) { Text($0.label).tag($0.rawValue) }
-                }
-                Picker("Réflexion", selection: $effort) {
-                    Text("Rapide").tag("low")
-                    Text("Équilibrée").tag("medium")
-                    Text("Approfondie").tag("high")
-                }
-                .pickerStyle(.segmented)
-            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -301,13 +292,140 @@ private struct IntelligenceSettings: View {
         ("Pédagogue", "Explique simplement, comme à un débutant, en une ou deux phrases."),
     ]
 
+}
+
+/// Clé du fournisseur choisi (Trousseau).
+private struct ProviderKeySection: View {
+    let provider: Provider
+    @State private var apiKey: String
+    @State private var stored: Bool
+    @State private var justSaved = false
+
+    init(provider: Provider) {
+        self.provider = provider
+        _apiKey = State(initialValue: provider.key ?? "")
+        _stored = State(initialValue: provider.key != nil)
+    }
+
+    var body: some View {
+        Section {
+            HStack(spacing: 8) {
+                SecureField("Clé API", text: $apiKey, prompt: Text(provider == .anthropic ? "sk-ant-…" : "Clé API"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(save)
+                Button {
+                    if let s = NSPasteboard.general.string(forType: .string) {
+                        apiKey = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                } label: {
+                    Image(systemName: "doc.on.clipboard")
+                }
+                .help("Coller depuis le presse-papiers")
+                Button(justSaved ? "Enregistrée" : "Enregistrer", action: save)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(provider.needsKey && apiKey.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            HStack(spacing: 6) {
+                Circle().fill(stored || !provider.needsKey ? Color.green : Color.orange).frame(width: 7, height: 7)
+                Text(stored ? "Clé enregistrée dans le Trousseau"
+                     : provider.needsKey ? "Colle ta clé puis clique sur Enregistrer" : "Pas de clé nécessaire pour un serveur local")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let url = provider.keyURL {
+                    Link(provider == .local ? "Télécharger Ollama" : "Créer une clé", destination: url)
+                        .font(.system(size: 11.5))
+                }
+            }
+        } header: {
+            Text(provider.needsKey ? "Clé API \(provider.shortName)" : "Clé API (facultative)")
+        }
+    }
+
     private func save() {
         let k = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !k.isEmpty else { return }
-        Prefs.saveAPIKey(k)
-        stored = true
+        guard !k.isEmpty || !provider.needsKey else { return }
+        provider.saveKey(k)
+        stored = !k.isEmpty
         justSaved = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { justSaved = false }
+    }
+}
+
+/// Adresse et modèle d'un fournisseur compatible OpenAI.
+private struct ProviderModelSection: View {
+    let provider: Provider
+    @State private var url: String
+    @State private var model: String
+    @State private var models: [String] = []
+    @State private var status: String?
+    @State private var loading = false
+
+    init(provider: Provider) {
+        self.provider = provider
+        _url = State(initialValue: provider.url)
+        _model = State(initialValue: provider.model)
+    }
+
+    var body: some View {
+        Section {
+            TextField("Adresse", text: $url, prompt: Text("https://…/v1"))
+                .onChange(of: url) { _, v in UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: provider.urlKey) }
+            HStack(spacing: 8) {
+                TextField("Modèle", text: $model, prompt: Text(provider.defaultModel.isEmpty ? "nom-du-modèle" : provider.defaultModel))
+                    .onChange(of: model) { _, v in UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: provider.modelKey) }
+                if !models.isEmpty {
+                    Menu {
+                        ForEach(models, id: \.self) { m in Button(m) { model = m } }
+                    } label: {
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Modèles disponibles")
+                }
+                Button(loading ? "Chargement…" : "Charger la liste", action: load)
+                    .disabled(loading)
+            }
+            if let status {
+                Text(status)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("Modèle")
+        } footer: {
+            Text(footer)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var footer: String {
+        switch provider {
+        case .local: return "Ollama : installe-le puis télécharge un modèle qui lit les images (ex. « ollama pull gemma3 »). LM Studio : adresse http://localhost:1234/v1. Tout reste sur ton Mac."
+        case .custom: return "N'importe quel serveur compatible OpenAI (/v1/chat/completions) : vLLM, LocalAI, Azure OpenAI, un proxy d'entreprise…"
+        case .deepseek: return "Les modèles DeepSeek ne lisent pas les images : ils répondent sans voir ton écran."
+        default: return "Choisis un modèle qui lit les images (vision) pour qu'il voie ton écran ; sinon il répond sans la capture."
+        }
+    }
+
+    private func load() {
+        loading = true
+        status = "Chargement des modèles…"
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                let list = try await CompatClient.listModels(provider: provider, key: provider.key)
+                models = list
+                status = list.isEmpty ? "Le fournisseur n'a renvoyé aucun modèle."
+                    : "\(list.count) modèles : choisis-en un avec le bouton à côté du champ, de préférence un qui lit les images (vision)."
+            } catch {
+                status = (error as? ProviderError)?.message ?? "Impossible de charger la liste : \(error.localizedDescription)"
+            }
+        }
     }
 }
 

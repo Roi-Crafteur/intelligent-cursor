@@ -24,18 +24,22 @@ final class AgentRunner {
     var approve: (String, CGPoint?) async -> Decision = { _, _ in .allow }
     /// Laisse passer les clics à travers la bulle pendant qu'une action s'exécute.
     var setPassThrough: (Bool) -> Void = { _ in }
+    /// Appelé avant chaque action : si l'utilisateur a mis l'agent en pause, attend la reprise et renvoie
+    /// sa précision éventuelle ("" si aucune) ; nil s'il n'y a pas eu de pause.
+    var waitIfPaused: () async throws -> String? = { nil }
 
     private let client = ClaudeClient()
     private let target: ScreenTarget
     private var frame: CapturedFrame
     private var allowAll: Bool
     private var actionCount = 0
-    private static let maxTurns = 40
+    private static let maxTurns = 80
 
+    // Outils maison en plus : lancer une app, changer de fenêtre, exécuter une commande, taper au clavier (VM).
     private static let tools: [[String: Any]] = [[
         "type": "computer_toolset_20260801",
         "configs": ["zoom": ["enabled": false]],
-    ]]
+    ]] + DesktopTools.definitions
 
     init(target: ScreenTarget, firstFrame: CapturedFrame, confirmEachAction: Bool) {
         self.target = target
@@ -48,21 +52,53 @@ final class AgentRunner {
     private var threaded = true
     private var replayed = false
 
-    func run(task: String, apiKey: String, model: ModelChoice, effort: String, custom: String,
-             fast: Bool = false) async throws -> Outcome {
-        // Conversation complète (notre copie) et messages pas encore stockés par l'API.
-        var history: [[String: Any]] = []
-        var pending: [[String: Any]] = [[
-            "role": "user",
-            "content": [
-                ["type": "text", "text": "Task: \(task)\n\nCurrent screenshot (\(Int(frame.pixelSize.width))x\(Int(frame.pixelSize.height)) px):"],
-                imageBlock(frame),
-            ] as [[String: Any]],
-        ]]
-        let system = Self.systemPrompt(custom: custom)
-        // Le mode rapide n'existe que sur Opus 5.5.
-        let speed = fast && model == .opus ? "fast" : nil
+    // Conversation complète (notre copie), gardée pour pouvoir relancer l'agent après une fin ou un arrêt.
+    private var history: [[String: Any]] = []
+    private var apiKey = "", effort = "medium", system = ""
+    private var model: ModelChoice = .opus
+    private var speed: String?
 
+    func run(task: String, attachments: [[String: Any]], apiKey: String, model: ModelChoice, effort: String,
+             custom: String, fast: Bool = false) async throws -> Outcome {
+        self.apiKey = apiKey
+        self.model = model
+        self.effort = effort
+        system = Self.systemPrompt(custom: custom)
+        // Le mode rapide n'existe que sur Opus 5.5.
+        speed = fast && model == .opus ? "fast" : nil
+        let content: [[String: Any]] = attachments + [
+            ["type": "text", "text": "Task: \(task)\n\nCurrent screenshot (\(Int(frame.pixelSize.width))x\(Int(frame.pixelSize.height)) px):"],
+            imageBlock(frame),
+        ]
+        return try await loop([["role": "user", "content": content]])
+    }
+
+    /// Relance après une fin, un arrêt ou une erreur : même conversation, nouvelle capture, nouvelle consigne.
+    func resume(instruction: String, attachments: [[String: Any]]) async throws -> Outcome {
+        // Le fil côté serveur peut ne plus correspondre (arrêt en plein tour) : on rejoue toute la conversation.
+        previousID = nil
+        frame = try await ScreenCapturer.capture(target, mouse: NSEvent.mouseLocation)
+        var content: [[String: Any]] = []
+        // Arrêté avant d'avoir exécuté des actions demandées : chaque demande reçoit une réponse.
+        if let last = history.last, last["role"] as? String == "assistant", let blocks = last["content"] as? [[String: Any]] {
+            for b in blocks where b["type"] as? String == "tool_use" {
+                let name = b["name"] as? String ?? ""
+                content.append(Self.result(b["id"] as? String ?? "", text: "Not executed: the user stopped the task here.", error: true,
+                                           toolset: b["toolset_name"] as? String ?? (DesktopTools.handles(name) ? nil : "computer")))
+            }
+        }
+        content += attachments
+        let note = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = note.isEmpty
+            ? "The user wants you to continue the task where you left off (it was stopped or ended before being finished)."
+            : "The user wants you to continue, with this instruction: \(note)"
+        content.append(["type": "text", "text": "\(text)\nThe screen may have changed since your last action. Current screenshot (\(Int(frame.pixelSize.width))x\(Int(frame.pixelSize.height)) px):"])
+        content.append(imageBlock(frame))
+        return try await loop([["role": "user", "content": content]])
+    }
+
+    private func loop(_ first: [[String: Any]]) async throws -> Outcome {
+        var pending = first
         for _ in 0..<Self.maxTurns {
             try Task.checkCancellation()
             var narration = ""
@@ -71,8 +107,7 @@ final class AgentRunner {
                 self?.onNarration(narration)
             }
             let started = Date()
-            let result = try await send(pending, history: history, apiKey: apiKey, model: model, effort: effort,
-                                        system: system, speed: speed, onText: onText)
+            let result = try await send(pending, onText: onText)
             try Task.checkCancellation()
 
             let content = result.content.map(Self.clean).filter { b in
@@ -99,9 +134,7 @@ final class AgentRunner {
     }
 
     /// Continue le fil si possible ; sinon (fil expiré, non pris en charge…) rejoue toute la conversation.
-    private func send(_ new: [[String: Any]], history: [[String: Any]], apiKey: String, model: ModelChoice,
-                      effort: String, system: String, speed: String?,
-                      onText: @escaping @MainActor (String) -> Void) async throws -> ClaudeClient.Result {
+    private func send(_ new: [[String: Any]], onText: @escaping @MainActor (String) -> Void) async throws -> ClaudeClient.Result {
         let threadErrors = ["thread_not_found", "thread_already_continued", "thread_continue_in_flight"]
         if threaded, let prev = previousID {
             do {
@@ -143,32 +176,61 @@ final class AgentRunner {
         var failed = false
         var changedScreen = false
         var lastWasScreenshot = false
+        var resumeNote: String?
 
         for use in uses {
             let id = use["id"] as? String ?? ""
+            let name = use["name"] as? String ?? ""
+            // Outils du « computer toolset » (toolset_name « computer ») ou outils maison (sans toolset).
+            let toolset: String? = use["toolset_name"] as? String ?? (DesktopTools.handles(name) ? nil : "computer")
+            // Pause : l'utilisateur a pu tout changer à l'écran, le reste du lot n'est pas exécuté.
+            if resumeNote == nil && !failed { resumeNote = try await waitIfPaused() }
+            if resumeNote != nil {
+                results.append(Self.result(id, text: "Not executed: the user paused the task before this action.", error: true, toolset: toolset))
+                continue
+            }
             if failed {
-                results.append(Self.result(id, text: "Not executed: an earlier computer action in this turn failed.", error: true))
+                results.append(Self.result(id, text: "Not executed: an earlier action in this turn failed.", error: true, toolset: toolset))
                 continue
             }
             if use["_invalid"] as? Bool == true {
                 failed = true
-                results.append(Self.result(id, text: "Error: the tool input was not valid JSON.", error: true))
+                results.append(Self.result(id, text: "Error: the tool input was not valid JSON.", error: true, toolset: toolset))
                 continue
             }
-            let name = use["name"] as? String ?? ""
             let input = use["input"] as? [String: Any] ?? [:]
             do {
                 try Task.checkCancellation()
-                let r = try await perform(name, input, id: id)
-                results.append(r)
-                lastWasScreenshot = name == "screenshot"
-                if !["screenshot", "cursor_position", "wait"].contains(name) { changedScreen = true }
+                if toolset == nil {
+                    results.append(try await performDesktop(name, input, id: id))
+                    lastWasScreenshot = false
+                    if [DesktopTools.openApp, DesktopTools.focusWindow, DesktopTools.typeKeystrokes].contains(name) { changedScreen = true }
+                } else {
+                    results.append(try await perform(name, input, id: id))
+                    lastWasScreenshot = name == "screenshot"
+                    if !["screenshot", "cursor_position", "wait"].contains(name) { changedScreen = true }
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 failed = true
-                results.append(Self.result(id, text: "Error: \(error.localizedDescription)", error: true))
+                results.append(Self.result(id, text: "Error: \(error.localizedDescription)", error: true, toolset: toolset))
             }
+        }
+
+        if let resumeNote, var last = results.popLast() {
+            // Reprise après une pause : nouvelle capture et précision de l'utilisateur.
+            let note = resumeNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            var content = last["content"] as? [[String: Any]] ?? []
+            content.append(["type": "text", "text": "The user paused you, then resumed. They may have done things themselves: look at this new screenshot before continuing"
+                            + (note.isEmpty ? "." : ". Their instruction: \(note)")])
+            if let f = try? await ScreenCapturer.capture(target, mouse: NSEvent.mouseLocation) {
+                frame = f
+                content.append(imageBlock(f))
+            }
+            last["content"] = content
+            results.append(last)
+            return results
         }
 
         // Le lot ne s'est pas terminé par une capture : on en joint une pour que Claude voie le résultat.
@@ -260,7 +322,11 @@ final class AgentRunner {
             let text = input["text"] as? String ?? ""
             let preview = text.count > 50 ? String(text.prefix(50)) + "…" : text
             onStep(Step(symbol: "text.cursor", text: "Écrit « \(preview) »"))
-            try await act("Écrire « \(preview) »", at: nil) { await InputController.type(text) }
+            // Machine virtuelle ou bureau à distance : seules les vraies touches passent.
+            let keys = DesktopTools.frontmostIsRemote()
+            try await act("Écrire « \(preview) »", at: nil) {
+                if keys { await InputController.typeKeys(text) } else { await InputController.type(text) }
+            }
             return Self.ok(id)
 
         case "key":
@@ -287,6 +353,79 @@ final class AgentRunner {
         default:
             throw NSError(domain: "Agent", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unsupported action: \(name)"])
         }
+    }
+
+    // MARK: - Outils maison
+
+    private func performDesktop(_ name: String, _ input: [String: Any], id: String) async throws -> [String: Any] {
+        log.notice("Agent → \(name, privacy: .public) \(name == DesktopTools.runCommand ? "" : (input["name"] as? String ?? input["query"] as? String ?? ""), privacy: .public)")
+        var thrown: Error?
+        var message = ""
+        switch name {
+        case DesktopTools.openApp:
+            let app = input["name"] as? String ?? ""
+            onStep(Step(symbol: "macwindow.badge.plus", text: "Ouvre \(app)"))
+            try await act("Ouvrir \(app)", at: nil) {
+                do { message = try await DesktopTools.launch(app) } catch { thrown = error }
+            }
+
+        case DesktopTools.listWindows:
+            onStep(Step(symbol: "rectangle.3.group", text: "Liste les fenêtres ouvertes"))
+            message = DesktopTools.describeWindows()
+
+        case DesktopTools.focusWindow:
+            let q = input["query"] as? String ?? ""
+            onStep(Step(symbol: "macwindow.on.rectangle", text: "Passe à « \(q) »"))
+            try await act("Passer à la fenêtre « \(q) »", at: nil) {
+                do { message = try await DesktopTools.focus(q) } catch { thrown = error }
+            }
+
+        case DesktopTools.typeKeystrokes:
+            let text = input["text"] as? String ?? ""
+            let preview = text.count > 50 ? String(text.prefix(50)) + "…" : text
+            onStep(Step(symbol: "keyboard", text: "Tape « \(preview) »"))
+            try await act("Taper « \(preview) »", at: nil) { await InputController.typeKeys(text) }
+            message = "OK"
+
+        case DesktopTools.readClipboard:
+            onStep(Step(symbol: "doc.on.clipboard", text: "Lit le presse-papiers"))
+            var content: [[String: Any]] = []
+            try await act("Lire le presse-papiers", at: nil) { content = DesktopTools.clipboardContent() }
+            return ["type": "tool_result", "tool_use_id": id, "content": content]
+
+        case DesktopTools.writeClipboard:
+            let text = input["text"] as? String ?? ""
+            let preview = text.count > 50 ? String(text.prefix(50)) + "…" : text
+            onStep(Step(symbol: "doc.on.clipboard", text: "Copie « \(preview) »"))
+            try await act("Copier dans le presse-papiers « \(preview) »", at: nil) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            message = "Copied \(text.count) characters to the clipboard. Paste with super+v (in a VM, only if clipboard sharing is enabled; otherwise use type_keystrokes)."
+
+        case DesktopTools.runCommand:
+            let command = input["command"] as? String ?? ""
+            let shell = (input["shell"] as? String)?.lowercased() == "bash" ? "bash" : "zsh"
+            let timeout = max(1, min((input["timeout_seconds"] as? NSNumber)?.intValue ?? 60, 600))
+            guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw DesktopTools.ToolError("Empty command.")
+            }
+            let preview = command.count > 70 ? String(command.prefix(70)) + "…" : command
+            onStep(Step(symbol: "terminal", text: "Exécute : \(preview)"))
+            log.notice("Agent → run_command (\(shell, privacy: .public), \(command.count, privacy: .public) caractères)")
+            // Toujours affichée en entier dans la demande d'accord.
+            try await act("Exécuter (\(shell)) :\n\(command)", at: nil) {
+                do {
+                    let r = try await DesktopTools.run(shell: shell, command: command, timeoutSeconds: timeout)
+                    message = DesktopTools.format(r.output, r.errors, code: r.code, timeout: timeout)
+                } catch { thrown = error }
+            }
+
+        default:
+            throw DesktopTools.ToolError("Unsupported tool: \(name)")
+        }
+        if let thrown { throw thrown }
+        return Self.result(id, text: message, toolset: nil)
     }
 
     /// Demande l'accord si besoin (description non nulle), puis exécute en laissant passer les clics.
@@ -340,9 +479,11 @@ final class AgentRunner {
 
     private static func ok(_ id: String) -> [String: Any] { result(id, text: "OK") }
 
-    private static func result(_ id: String, text: String, error: Bool = false) -> [String: Any] {
-        var r: [String: Any] = ["type": "tool_result", "tool_use_id": id, "toolset_name": "computer",
+    private static func result(_ id: String, text: String, error: Bool = false,
+                               toolset: String? = "computer") -> [String: Any] {
+        var r: [String: Any] = ["type": "tool_result", "tool_use_id": id,
                                 "content": [["type": "text", "text": text]]]
+        if let toolset { r["toolset_name"] = toolset }
         if error { r["is_error"] = true }
         return r
     }
@@ -373,6 +514,34 @@ final class AgentRunner {
         - Work efficiently and prefer keyboard shortcuts. This is macOS: use "super" for the ⌘ key \
         (e.g. "super+c"). Key names follow xdotool conventions (Return, Tab, Escape, BackSpace, Up, \
         Page_Down…).
+        - Apps and windows: launch apps with open_app (faster and more reliable than going through \
+        Launchpad or Finder). Use list_windows to see what is open — including minimized windows and \
+        windows on other Spaces — and focus_window to switch to one. Spaces (virtual desktops): \
+        ctrl+Left/Right switches Space, ctrl+Up opens Mission Control. Spotlight is super+space.
+        - Commands: run_command runs a non-interactive command on this Mac (the host) and returns its \
+        output — use it for local work you don't need to show. When the user asks to open a terminal and \
+        run commands, or the commands belong in a virtual machine or a remote session (SSH, RDP), do it \
+        visibly: open or focus that window, click inside it, type the command, press Return, then take a \
+        screenshot to read the result before the next command. Wait for long commands (installs, \
+        updates) to finish — check with screenshots — before typing the next one.
+        - Virtual machines and remote desktops (UTM, VirtualBox, VMware Fusion, Parallels, QEMU, \
+        Windows App / Remote Desktop, Screen Sharing, VNC) only receive real key presses: the type action \
+        switches to key presses automatically there, and type_keystrokes does it explicitly. If \
+        characters come out wrong in a VM, its keyboard layout differs from the Mac's: check with a \
+        screenshot and adapt (or fix the layout inside the VM). A VM may capture the mouse and keyboard; \
+        its release shortcut (e.g. ctrl+option for UTM/VMware, left ⌘ for VirtualBox) frees them.
+        - Clipboard: read_clipboard returns exactly what is copied (to read a long command output or a \
+        document precisely, select it, copy it — super+c on the Mac, ctrl+shift+c in most Linux \
+        terminals inside a VM — then read_clipboard). write_clipboard puts text on the clipboard so you \
+        can paste a long script or text at once (super+v; ctrl+shift+v in a Linux terminal). Pasting \
+        into a VM only works if its shared clipboard is enabled: if nothing is pasted, type it instead.
+        - Attached files: the user may attach files or folders (shown before the task, with their \
+        paths). Use their content directly; their paths are on this Mac.
+        - The user can pause you, stop you, and resume you later with new instructions; the \
+        conversation is kept. If a step needs them (a password, a login, a choice only they can make), \
+        say so in plain text and stop: they will do it and tell you to continue.
+        - Never run destructive or system-wide commands on the host (deleting files, formatting, \
+        changing users or security settings, shutting down) unless the task explicitly asks for it.
         - Be fast: when the effect of your actions is predictable, chain several of them in one turn \
         (e.g. click a field, type, press Tab, type; or pick an option, then click "Next") instead of one \
         action per turn. End each group with a screenshot so you can verify the result before \

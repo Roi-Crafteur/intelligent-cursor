@@ -131,7 +131,9 @@ final class OverlayController {
         }
         // Tant que la bulle laisse passer la souris, la page dessous continue de voir le curseur
         // (survol, menus au survol, « souris sur la page »…). ⌥ ou le clavier dans la barre la rendent cliquable.
-        let clickable = !clickThrough || panel.isKeyWindow || NSEvent.modifierFlags.contains(.option)
+        // Bouton enfoncé hors de la bulle (fichiers glissés depuis le Finder) : elle doit pouvoir les recevoir.
+        let dragging = state.canType && !panel.isKeyWindow && NSEvent.pressedMouseButtons & 1 != 0
+        let clickable = !clickThrough || panel.isKeyWindow || NSEvent.modifierFlags.contains(.option) || dragging
         if interactive && state.bubbleClickable != clickable { state.bubbleClickable = clickable }
         let wantsMouse = interactive && !passThrough && clickable && contains(m)
         if panel.ignoresMouseEvents == wantsMouse { panel.ignoresMouseEvents = !wantsMouse }

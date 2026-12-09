@@ -19,6 +19,10 @@ internal sealed class HudActions
     public required Action ToggleAgent;
     public required Action ToggleHumanize;
     public required Action<Decision> Approve;
+    public required Action<IEnumerable<string>> Attach;
+    public required Action<Attachment> RemoveAttachment;
+    public required Action PauseAgent;
+    public required Action StopAgent;
 }
 
 /// Dimensions : normales, ou réduites en mode discret.
@@ -70,8 +74,11 @@ internal sealed class HudWindow : Window
     private readonly TextBlock placeholder, questionLabel;
     private readonly Stack trailing;
     private readonly TextBlock privateGlyph;
-    private readonly Border humanizeBtn, agentBtn, sendBtn;
+    private readonly Border humanizeBtn, agentBtn, sendBtn, attachBtn;
     private readonly TextBlock humanizeGlyph, agentGlyph, sendGlyph;
+    // Pièces jointes
+    private readonly WrapPanel attachRow = new();
+    private List<Attachment> shownAttachments = new();
     private readonly Spinner spinner = new(16);
     // Actions rapides
     private readonly Stack quickRow;
@@ -84,7 +91,9 @@ internal sealed class HudWindow : Window
     private readonly Stack agentLog;
     private readonly TextBlock agentTitle, autoBadge;
     private readonly Border autoBadgeBox;
-    private readonly TextBlock stopAgent;
+    private readonly TextBlock stopAgent, pauseAgent;
+    private readonly Stack pausedRow;
+    private readonly TextBlock pausedText;
     private readonly Stack steps;
     private readonly ShimmerText thinking = new();
     private readonly Stack errorRow;
@@ -190,11 +199,21 @@ internal sealed class HudWindow : Window
         privateGlyph.ToolTip = "Mode privé : rien n'est enregistré";
         (humanizeBtn, humanizeGlyph) = RoundToggle(Icons.Scribble, () => actions.ToggleHumanize());
         (agentBtn, agentGlyph) = RoundToggle(Icons.Agent, () => actions.ToggleAgent());
+        (attachBtn, _) = RoundToggle(Icons.Attach, () => { });
+        attachBtn.ToolTip = "Joindre des fichiers ou un dossier (ou glisse-les sur la bulle)";
+        var attachMenu = new ContextMenu();
+        var pickFiles = new MenuItem { Header = "Fichiers…" };
+        pickFiles.Click += (_, _) => PickAttachments(folder: false);
+        var pickFolder = new MenuItem { Header = "Dossier…" };
+        pickFolder.Click += (_, _) => PickAttachments(folder: true);
+        attachMenu.Items.Add(pickFiles);
+        attachMenu.Items.Add(pickFolder);
+        attachBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; attachMenu.PlacementTarget = attachBtn; attachMenu.IsOpen = true; };
         sendGlyph = Theme.Glyph(Icons.Up, 12);
         sendGlyph.FontWeight = FontWeights.Bold;
         sendBtn = new SmoothBorder { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Child = sendGlyph, Cursor = Cursors.Hand };
         sendBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; Send(); };
-        trailing = Theme.Row(6, privateGlyph, humanizeBtn, agentBtn, sendBtn, spinner);
+        trailing = Theme.Row(6, privateGlyph, attachBtn, humanizeBtn, agentBtn, sendBtn, spinner);
         foreach (FrameworkElement c in trailing.Children) c.VerticalAlignment = VerticalAlignment.Center;
         trailing.VerticalAlignment = VerticalAlignment.Center;
 
@@ -239,16 +258,23 @@ internal sealed class HudWindow : Window
         autoBadgeBox = new SmoothBorder { Child = autoBadge, CornerRadius = new CornerRadius(100), Background = Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.14)), Padding = new Thickness(5, 1, 5, 1.5), VerticalAlignment = VerticalAlignment.Center };
         stopAgent = Theme.Text("Arrêter", 11.5, FontWeights.SemiBold, Theme.Frozen(Theme.Red));
         stopAgent.Cursor = Cursors.Hand;
-        stopAgent.MouseLeftButtonUp += (_, e) => { e.Handled = true; actions.Close(); };
+        stopAgent.MouseLeftButtonUp += (_, e) => { e.Handled = true; actions.StopAgent(); };
+        pauseAgent = Theme.Text("Pause", 11.5, FontWeights.SemiBold, Theme.AccentBrush);
+        pauseAgent.Cursor = Cursors.Hand;
+        pauseAgent.MouseLeftButtonUp += (_, e) => { e.Handled = true; actions.PauseAgent(); };
         var agentHeader = new DockPanel { LastChildFill = false };
         var agentLeft = Theme.Row(6, Theme.Glyph(Icons.Agent, 11, Theme.AccentBrush), agentTitle, autoBadgeBox);
         foreach (FrameworkElement c in agentLeft.Children) c.VerticalAlignment = VerticalAlignment.Center;
+        var agentRight = Theme.Row(12, pauseAgent, stopAgent);
         DockPanel.SetDock(agentLeft, Dock.Left);
-        DockPanel.SetDock(stopAgent, Dock.Right);
+        DockPanel.SetDock(agentRight, Dock.Right);
         agentHeader.Children.Add(agentLeft);
-        agentHeader.Children.Add(stopAgent);
+        agentHeader.Children.Add(agentRight);
         steps = new Stack(Orientation.Vertical, 6);
         agentLog = Theme.Column(6, agentHeader, steps);
+        pausedText = Theme.Text("", 12.5, brush: Theme.SecondaryBrush, wrap: true);
+        pausedText.MaxWidth = HudMetrics.Normal.Width - 2 * HudMetrics.Normal.CardPadding - 24;
+        pausedRow = Theme.Row(8, Theme.Glyph(Icons.Pause, 12, Theme.AccentBrush), pausedText);
 
         errorText = Theme.Text("", 13.5, wrap: true);
         errorRow = Theme.Row(8, Theme.Glyph(Icons.Warning, 13, Theme.Frozen(Theme.Orange)), errorText);
@@ -301,7 +327,7 @@ internal sealed class HudWindow : Window
 
         noteText = Theme.Text("", 11, brush: Theme.SecondaryBrush, wrap: true);
         var answerBody = Theme.Column(10, finalBox, markdown, activityShimmer, noteText);
-        answerScroll = new ScrollViewer
+        answerScroll = new SmoothScrollViewer
         {
             Content = answerBody,
             VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
@@ -313,7 +339,7 @@ internal sealed class HudWindow : Window
 
         // Validation d'une action de l'agent.
         approvalText = Theme.Text("", 13, FontWeights.Medium, wrap: true);
-        approvalText.MaxHeight = 13 * 1.4 * 2;
+        approvalText.MaxHeight = 13 * 1.4 * 8; // une commande à approuver doit rester lisible
         approvalText.TextTrimming = TextTrimming.CharacterEllipsis;
         var stopBtn = SmallButton("Arrêter", () => actions.Approve(Decision.Stop));
         var allAllow = SmallButton("Tout autoriser", () => actions.Approve(Decision.AllowAll));
@@ -365,15 +391,28 @@ internal sealed class HudWindow : Window
         footer.Children.Add(footerLeft);
         footer.Children.Add(footerButtons);
 
-        var cardStack = Theme.Column(12, cardQuestion, agentLog, thinking, errorRow, narration, lookRow, answerScroll, approvalBar, footer);
+        var cardStack = Theme.Column(12, cardQuestion, agentLog, thinking, errorRow, narration, pausedRow, lookRow, answerScroll, approvalBar, footer);
         card = Theme.Glass(cardStack, 22, padding: new Thickness(18, 16, 18, 16));
 
-        column = new Stack(Orientation.Vertical, 10, bar, pill, quickRow, card);
+        attachRow.Orientation = Orientation.Horizontal;
+        column = new Stack(Orientation.Vertical, 10, bar, pill, attachRow, quickRow, card);
         root = new Grid { Margin = new Thickness(Inset) };
         root.Children.Add(column);
         Content = root;
 
-        foreach (FrameworkElement el in new FrameworkElement[] { pill, bar, quickRow, card }) el.Visibility = Visibility.Collapsed;
+        foreach (FrameworkElement el in new FrameworkElement[] { pill, bar, attachRow, quickRow, card }) el.Visibility = Visibility.Collapsed;
+
+        // Glisser-déposer de fichiers ou de dossiers sur la bulle.
+        AllowDrop = true;
+        DragEnter += OnDrag;
+        DragOver += OnDrag;
+        Drop += (_, e) =>
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0 || !AcceptsFiles) return;
+            e.Handled = true;
+            actions.Attach(files);
+            if (state.CanType) MakeKey();
+        };
 
         state.Changed += OnStateChanged;
         timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
@@ -382,6 +421,57 @@ internal sealed class HudWindow : Window
         Deactivated += (_, _) => Native.SetExStyle(hwnd, Native.WS_EX_NOACTIVATE, 0);
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Layout, DispatcherPriority.Background);
         Update();
+    }
+
+    private bool AcceptsFiles => state.Phase is Phase.Listening || state.CanType;
+
+    private void OnDrag(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) && AcceptsFiles ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void PickAttachments(bool folder)
+    {
+        bool? ok;
+        string[] picked;
+        if (folder)
+        {
+            var d = new Microsoft.Win32.OpenFolderDialog { Multiselect = true, Title = "Joindre un dossier" };
+            ok = d.ShowDialog(this);
+            picked = d.FolderNames;
+        }
+        else
+        {
+            var d = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Joindre des fichiers" };
+            ok = d.ShowDialog(this);
+            picked = d.FileNames;
+        }
+        if (ok == true && picked.Length > 0) actions.Attach(picked);
+        if (state.CanType) MakeKey();
+    }
+
+    private void RebuildAttachments(HudMetrics m)
+    {
+        if (shownAttachments.SequenceEqual(state.Attachments)) return;
+        shownAttachments = state.Attachments.ToList();
+        attachRow.Children.Clear();
+        foreach (var a in shownAttachments)
+        {
+            var item = a;
+            var name = Theme.Text(a.Name.Length > 28 ? a.Name[..27] + "…" : a.Name, 11.5, FontWeights.Medium);
+            var remove = Theme.Glyph(Icons.Close, 8.5, Theme.TertiaryBrush);
+            remove.Cursor = Cursors.Hand;
+            remove.Margin = new Thickness(2, 0, 0, 0);
+            remove.ToolTip = "Retirer";
+            remove.MouseLeftButtonUp += (_, e) => { e.Handled = true; actions.RemoveAttachment(item); };
+            var row = Theme.Row(6, Theme.Glyph(a.Glyph, 11, Theme.AccentBrush), name, remove);
+            foreach (FrameworkElement c in row.Children) c.VerticalAlignment = VerticalAlignment.Center;
+            var chip = Theme.Glass(row, 100, shadow: false, padding: new Thickness(10, 5, 9, 5));
+            chip.Margin = new Thickness(0, 0, 6, 6);
+            chip.ToolTip = a.Path;
+            attachRow.Children.Add(chip);
+        }
     }
 
     private static (Border, TextBlock) RoundToggle(string glyph, Action click)
@@ -529,7 +619,9 @@ internal sealed class HudWindow : Window
         }
         // Tant que la bulle laisse passer la souris, la page dessous continue de voir le curseur
         // (survol, menus au survol…). Maj ou le clavier dans la barre la rendent cliquable.
-        bool clickable = !clickThrough || IsKey || Native.IsDown(Vk.Shift);
+        // Bouton gauche enfoncé hors de la bulle (fichiers glissés depuis l'Explorateur) : elle doit pouvoir les recevoir.
+        bool dragging = AcceptsFiles && Native.IsDown(0x01) && !IsKey;
+        bool clickable = !clickThrough || IsKey || Native.IsDown(Vk.Shift) || dragging;
         if (interactive && state.BubbleClickable != clickable) state.BubbleClickable = clickable;
         bool wantsMouse = interactive && !passThrough && clickable && Contains(m.X, m.Y);
         SetTransparent(!wantsMouse);
@@ -574,7 +666,8 @@ internal sealed class HudWindow : Window
     private void Send()
     {
         var q = field.Text.Trim();
-        if (q.Length == 0) return;
+        // En pause, Entrée sans texte reprend simplement la tâche.
+        if (q.Length == 0 && !state.AgentPaused) return;
         actions.Submit(q);
     }
 
@@ -645,8 +738,8 @@ internal sealed class HudWindow : Window
         if (s.GrowsUp == headFirst)
         {
             column.Children.Clear();
-            if (s.GrowsUp) { column.Children.Add(quickRow); column.Children.Add(card); column.Children.Add(bar); column.Children.Add(pill); }
-            else { column.Children.Add(bar); column.Children.Add(pill); column.Children.Add(quickRow); column.Children.Add(card); }
+            if (s.GrowsUp) { column.Children.Add(quickRow); column.Children.Add(card); column.Children.Add(attachRow); column.Children.Add(bar); column.Children.Add(pill); }
+            else { column.Children.Add(bar); column.Children.Add(pill); column.Children.Add(attachRow); column.Children.Add(quickRow); column.Children.Add(card); }
         }
 
         // Écoute.
@@ -681,12 +774,16 @@ internal sealed class HudWindow : Window
         questionLabel.Text = s.Question;
         field.FontSize = placeholder.FontSize = questionLabel.FontSize = m.Font;
         if (field.Text != s.Typed) { field.Text = s.Typed; field.CaretIndex = field.Text.Length; }
-        placeholder.Text = s.AgentArmed ? "Que dois-je faire ?"
+        placeholder.Text = s.AgentPaused ? "En pause · une précision ? (Entrée pour reprendre)"
+            : s.AgentArmed && s.AgentCanResume ? "Nouvelle consigne pour l'agent (il garde le contexte)…"
+            : s.AgentArmed ? "Que dois-je faire ?"
             : s.Phase == Phase.Answering && !s.BubbleClickable ? "Maj-clic ici pour une question de suivi…"
             : s.Phase == Phase.Answering || s.FollowUp ? "Question de suivi…" : "Demande-moi ce que tu vois…";
 
         Vis(privateGlyph, s.PrivateMode && !discreet);
-        Vis(humanizeBtn, canType && !discreet);
+        Vis(humanizeBtn, canType && !discreet && !s.AgentPaused);
+        Vis(attachBtn, canType && !discreet && !s.AgentPaused);
+        attachBtn.Width = attachBtn.Height = 26;
         Vis(agentBtn, canType);
         Vis(sendBtn, canType);
         Vis(spinner, !canType);
@@ -697,7 +794,7 @@ internal sealed class HudWindow : Window
         agentBtn.Width = agentBtn.Height = discreet ? 22 : 26;
         agentGlyph.FontSize = discreet ? 10 : 11.5;
         agentBtn.ToolTip = s.AgentArmed ? "Mode Agent activé : je ferai la tâche avec ta souris et ton clavier" : "Activer le mode Agent";
-        bool empty = field.Text.Trim().Length == 0;
+        bool empty = field.Text.Trim().Length == 0 && !s.AgentPaused;
         double sendSize = discreet ? 22 : 28;
         sendBtn.Width = sendBtn.Height = sendSize;
         sendBtn.CornerRadius = new CornerRadius(sendSize / 2);
@@ -705,8 +802,14 @@ internal sealed class HudWindow : Window
         sendGlyph.Foreground = empty ? Theme.TertiaryBrush : Brushes.White;
         sendGlyph.FontSize = discreet ? 10 : 12;
 
+        // Pièces jointes de la prochaine question.
+        RebuildAttachments(m);
+        Anim.Show(attachRow, s.Attachments.Count > 0 && (s.Phase == Phase.Listening || s.CanType), corner, 0.96);
+        attachRow.MaxWidth = m.Width;
+        attachRow.HorizontalAlignment = hAlign;
+
         // Actions rapides, ou carte de réponse.
-        bool showQuick = s.Phase == Phase.Typing && s.Typed.Length == 0 && !s.AgentArmed && !discreet;
+        bool showQuick = s.Phase == Phase.Typing && s.Typed.Length == 0 && !s.AgentArmed && !discreet && s.Attachments.Count == 0;
         Anim.Show(quickRow, showQuick, corner, 0.96);
         quickRow.ItemsH = hAlign;
         if (s.Selection is string sel)
@@ -735,12 +838,16 @@ internal sealed class HudWindow : Window
         if (s.IsAgentTask)
         {
             int n = s.AgentSteps.Count;
-            agentTitle.Text = (s.AgentRunning ? "Agent · " : "Tâche terminée · ") + $"{n} action{(n > 1 ? "s" : "")}";
+            agentTitle.Text = (s.AgentPaused ? "En pause · " : s.AgentRunning ? "Agent · " : "Tâche terminée · ") + $"{n} action{(n > 1 ? "s" : "")}";
             Vis(autoBadgeBox, s.AgentAuto && s.AgentRunning);
             autoBadgeBox.ToolTip = "Mode automatique : l'agent agit sans demander. " +
                 (Command.CloseBubble.ShortcutLabel() is string l ? $"{l} pour l'arrêter." : "");
             Vis(stopAgent, s.AgentRunning);
-            stopAgent.ToolTip = Command.CloseBubble.ShortcutLabel() is string l2 ? $"Arrêter l'agent ({l2})" : "Arrêter l'agent";
+            stopAgent.ToolTip = Command.StopAgent.HelpText() + " — la conversation est gardée pour le relancer";
+            Vis(pauseAgent, s.AgentRunning || s.AgentCanResume);
+            pauseAgent.Text = s.AgentPaused ? "Reprendre" : s.AgentRunning ? "Pause" : "Relancer";
+            pauseAgent.ToolTip = (s.AgentPaused ? "Reprendre la tâche" : s.AgentRunning ? "Mettre en pause : tu reprends la main" : "Relancer l'agent avec toute la conversation")
+                + (Command.PauseAgent.ShortcutLabel() is string pl ? $" ({pl})" : "");
             Vis(steps, !discreet);
             var recent = s.AgentSteps.Skip(Math.Max(0, n - 4)).ToList();
             steps.Children.Clear();
@@ -763,7 +870,10 @@ internal sealed class HudWindow : Window
         Vis(errorRow, s.Phase == Phase.Error);
         errorText.Text = s.ErrorMessage ?? "Erreur inconnue";
         errorText.MaxWidth = m.Width - 2 * m.CardPadding - 24;
-        Vis(narration, s.Phase == Phase.Answering && s.AgentRunning && s.Narration.Length > 0);
+        Vis(narration, s.Phase == Phase.Answering && s.AgentRunning && !s.AgentPaused && s.Narration.Length > 0);
+        Vis(pausedRow, s.AgentPaused);
+        pausedText.Text = "Tu as la main. Écris une précision si tu veux, puis Entrée"
+            + (Command.PauseAgent.ShortcutLabel() is string rk ? $" ou {rk}" : "") + " pour reprendre.";
         narration.Text = s.Narration;
         Vis(lookRow, lookOnly);
         Vis(answerScroll, s.Phase == Phase.Answering && !s.AgentRunning && !lookOnly);
@@ -795,12 +905,14 @@ internal sealed class HudWindow : Window
         // Validation.
         Vis(approvalBar, s.PendingApproval != null);
         approvalText.Text = s.PendingApproval ?? "";
+        approvalText.ToolTip = string.IsNullOrEmpty(s.PendingApproval) ? null : s.PendingApproval;
         allowLabel.Text = Command.ApproveAction.ShortcutLabel() is string al ? $"Autoriser  {al}" : "Autoriser";
 
         // Pied.
         Vis(footer, canType && !discreet);
         var meta = new List<string> { s.ModelName };
         if (s.FrameCount > 0 && !s.IsAgentTask) meta.Add($"{s.FrameCount} capture{(s.FrameCount > 1 ? "s" : "")}");
+        if (s.SentAttachments > 0) meta.Add($"{s.SentAttachments} pièce{(s.SentAttachments > 1 ? "s" : "")} jointe{(s.SentAttachments > 1 ? "s" : "")}");
         if (s.PrivateMode) meta.Add("privé");
         if (s.Humanize) meta.Add("humanize");
         footerMeta.Text = string.Join(" · ", meta.Where(x => x.Length > 0));

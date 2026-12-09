@@ -102,6 +102,47 @@ internal sealed class AppState
     /// Actions exécutées sans confirmation.
     public bool AgentAuto { get => agentAuto; set => Set(ref agentAuto, value); }
     public bool IsAgentTask { get; set; }
+    private bool agentPaused;
+    /// L'agent attend que l'utilisateur le relance (il a la main sur la souris et le clavier).
+    public bool AgentPaused { get => agentPaused; set => Set(ref agentPaused, value); }
+    private bool agentCanResume;
+    /// La tâche terminée ou arrêtée peut être relancée (la conversation de l'agent est gardée).
+    public bool AgentCanResume { get => agentCanResume; set => Set(ref agentCanResume, value); }
+
+    // Pièces jointes de la prochaine question.
+    public List<Attachment> Attachments { get; private set; } = new();
+    private int sentAttachments;
+    /// Nombre de pièces jointes envoyées avec la question affichée.
+    public int SentAttachments { get => sentAttachments; set => Set(ref sentAttachments, value); }
+
+    public void AddAttachments(IEnumerable<string> paths)
+    {
+        bool changed = false;
+        foreach (var p in paths)
+        {
+            if (Attachment.From(p) is not Attachment a) continue;
+            if (Attachments.Any(x => string.Equals(x.Path, a.Path, StringComparison.OrdinalIgnoreCase))) continue;
+            if (Attachments.Count >= 20) break;
+            Attachments.Add(a);
+            changed = true;
+        }
+        if (changed) Changed?.Invoke(nameof(Attachments));
+    }
+
+    public void RemoveAttachment(Attachment a)
+    {
+        if (Attachments.Remove(a)) Changed?.Invoke(nameof(Attachments));
+    }
+
+    /// Pièces jointes à envoyer maintenant (la liste est vidée).
+    public List<Attachment> TakeAttachments()
+    {
+        var list = Attachments;
+        Attachments = new();
+        SentAttachments = list.Count;
+        if (list.Count > 0) Changed?.Invoke(nameof(Attachments));
+        return list;
+    }
 
     // Orientation de l'interface autour du curseur (bords de l'écran).
     private bool growsLeft;
@@ -109,7 +150,7 @@ internal sealed class AppState
     private bool growsUp;
     public bool GrowsUp { get => growsUp; set => Set(ref growsUp, value); }
 
-    public bool CanType => Phase is Phase.Typing or Phase.Error || (Phase == Phase.Answering && !IsStreaming && !AgentRunning);
+    public bool CanType => Phase is Phase.Typing or Phase.Error || AgentPaused || (Phase == Phase.Answering && !IsStreaming && !AgentRunning);
 
     public void AddStep(AgentStep step)
     {
@@ -142,6 +183,11 @@ internal sealed class AppState
         Narration = "";
         PendingApproval = null;
         IsAgentTask = false;
+        AgentPaused = false;
+        AgentCanResume = false;
+        Attachments = new();
+        SentAttachments = 0;
+        Changed?.Invoke(nameof(Attachments));
         Selection = null;
         FinalAnswer = null;
         Activity = null;

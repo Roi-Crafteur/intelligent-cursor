@@ -14,6 +14,10 @@
     <Product>Intelligent Cursor</Product>
     <Company>Intelligent Cursor</Company>
     <Version>1.2</Version>
+    <!-- Propriétés de l'exe (onglet Détails, Gestionnaire des tâches) : « Intelligent Cursor » plutôt que le nom d'assembly,
+         et une version de produit sans le hash du commit (« 1.3 » au lieu de « 1.3+36af99b… »). -->
+    <AssemblyTitle>Intelligent Cursor</AssemblyTitle>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -42,4 +46,80 @@
   <ItemGroup>
     <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
   </ItemGroup>
+
+  <!--
+    Icône et version de l'exe publié. Le SDK .NET (9+) copie les ressources Win32 de IntelligentCursor.dll
+    (icône d'ApplicationIcon, version) dans l'apphost AVANT d'y ajouter le bundle single-file, y compris
+    quand on compile depuis macOS ou Linux (ResourceUpdater managé de Microsoft.NET.HostModel).
+    Ce garde-fou vérifie après publication que l'exe contient bien RT_GROUP_ICON, RT_ICON et RT_VERSION
+    avec la bonne version, et fait échouer la publication sinon (ex. : SDK ancien qui saute cette étape hors Windows).
+    Désactivable avec -p:VerifyWin32Resources=false.
+  -->
+  <UsingTask TaskName="VerifyWin32Resources" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ExePath ParameterType="System.String" Required="true" />
+      <ExpectedFileVersion ParameterType="System.String" Required="true" />
+      <ExpectedProductName ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Collections.Generic" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        if (!File.Exists(ExePath)) { Log.LogError("{0} introuvable.", ExePath); return false; }
+        using (var fs = File.OpenRead(ExePath))
+        {
+            Func<long, int, byte[]> read = (pos, len) => { var b = new byte[len]; fs.Position = pos; int n = 0; while (n < len) { int r = fs.Read(b, n, len - n); if (r <= 0) throw new EndOfStreamException(); n += r; } return b; };
+            Func<long, uint> u32 = pos => BitConverter.ToUInt32(read(pos, 4), 0);
+            Func<long, ushort> u16 = pos => BitConverter.ToUInt16(read(pos, 2), 0);
+
+            long pe = u32(0x3C);
+            if (u32(pe) != 0x00004550) { Log.LogError("{0} : pas un exécutable PE.", ExePath); return false; }
+            int nSections = u16(pe + 6), optSize = u16(pe + 20);
+            long opt = pe + 24;
+            long dirs = opt + (u16(opt) == 0x20B ? 112 : 96);
+            uint rsrcRva = u32(dirs + 2 * 8);
+            var sections = new List<uint[]>(); // VirtualAddress, VirtualSize, PointerToRawData
+            for (int i = 0; i < nSections; i++) { long s = opt + optSize + 40 * i; sections.Add(new[] { u32(s + 12), u32(s + 8), u32(s + 20) }); }
+            Func<uint, long> rvaToOffset = rva => { foreach (var s in sections) if (rva >= s[0] && rva < s[0] + s[1]) return s[2] + (rva - s[0]); return -1; };
+            long rsrc = rsrcRva == 0 ? -1 : rvaToOffset(rsrcRva);
+            if (rsrc < 0) { Log.LogError("{0} : aucune ressource Win32 (ni icône ni version).", ExePath); return false; }
+
+            // Entrée (id → décalage dans .rsrc) d'un répertoire de ressources ; 0x80000000 = sous-répertoire.
+            Func<long, Dictionary<uint, uint>> entries = dir => {
+                var d = new Dictionary<uint, uint>();
+                int named = u16(dir + 12), ids = u16(dir + 14);
+                for (int i = 0; i < named + ids; i++) { long e = dir + 16 + 8 * i; uint name = u32(e); if ((name & 0x80000000) == 0) d[name] = u32(e + 4); }
+                return d;
+            };
+            var types = entries(rsrc);
+            foreach (var t in new[] { new { Id = 3u, Name = "RT_ICON" }, new { Id = 14u, Name = "RT_GROUP_ICON" }, new { Id = 16u, Name = "RT_VERSION" } })
+                if (!types.ContainsKey(t.Id)) { Log.LogError("{0} : ressource {1} absente.", ExePath, t.Name); return false; }
+
+            // Premier RT_VERSION : type → nom → langue → IMAGE_RESOURCE_DATA_ENTRY.
+            uint off = types[16];
+            for (int level = 0; level < 2; level++) { var e = entries(rsrc + (off & 0x7FFFFFFF)); if (e.Count == 0) { Log.LogError("{0} : RT_VERSION vide.", ExePath); return false; } off = new List<uint>(e.Values)[0]; }
+            long dataEntry = rsrc + off;
+            byte[] ver = read(rvaToOffset(u32(dataEntry)), (int)u32(dataEntry + 4));
+            int sig = -1;
+            for (int i = 0; i + 16 <= ver.Length; i += 4) if (BitConverter.ToUInt32(ver, i) == 0xFEEF04BD) { sig = i; break; }
+            if (sig < 0) { Log.LogError("{0} : VS_FIXEDFILEINFO introuvable.", ExePath); return false; }
+            uint ms = BitConverter.ToUInt32(ver, sig + 8), ls = BitConverter.ToUInt32(ver, sig + 12);
+            var actual = new Version((int)(ms >> 16), (int)(ms & 0xFFFF), (int)(ls >> 16), (int)(ls & 0xFFFF));
+            var e4 = Version.Parse(ExpectedFileVersion);
+            var expected = new Version(e4.Major, e4.Minor, Math.Max(e4.Build, 0), Math.Max(e4.Revision, 0));
+            if (actual != expected) { Log.LogError("{0} : version {1} dans les ressources, {2} attendue.", ExePath, actual, expected); return false; }
+            string verText = Encoding.Unicode.GetString(ver);
+            if (verText.IndexOf(ExpectedProductName, StringComparison.Ordinal) < 0) { Log.LogError("{0} : ProductName « {1} » absent des ressources de version.", ExePath, ExpectedProductName); return false; }
+            Log.LogMessage(MessageImportance.High, "  Ressources Win32 vérifiées : icône + version {0} ({1})", actual, Path.GetFileName(ExePath));
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="VerifyPublishedWin32Resources" AfterTargets="Publish" DependsOnTargets="GetAssemblyVersion"
+          Condition="'$(VerifyWin32Resources)' != 'false' and '$(PublishSingleFile)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
+    <VerifyWin32Resources ExePath="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(PublishDir)', '$(AssemblyName).exe'))" ExpectedFileVersion="$(FileVersion)" ExpectedProductName="$(Product)" />
+  </Target>
 </Project>

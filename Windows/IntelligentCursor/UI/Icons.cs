@@ -11,5 +11,8 @@ internal static class Icons
         Eye = "", EyeOff = "", Agent = "", Mic = "", Globe = "", Warning = "",
         Camera = "", Clock = "", Keyboard = "", Link = "", More = "", Up = "",
         Lock = "", Search = "", Delete = "", Info = "", Sparkle = "", Scroll = "",
-        Download = "", Drag = "", Quote = "", Hand = "", Speaker = "";
+        Download = "", Drag = "", Quote = "", Hand = "", Speaker = "",
+        AppLaunch = "\uE8A7", TaskView = "\uE7C4", Terminal = "\uE756",
+        Attach = "\uE723", Folder = "\uE8B7", Photo = "\uEB9F", Document = "\uE8A5",
+        Pause = "\uE769", Play = "\uE768", Stop = "\uE71A", Clipboard = "\uE77F";
 }

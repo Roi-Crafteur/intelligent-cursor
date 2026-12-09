@@ -10,6 +10,11 @@ struct HUDActions {
     var toggleAgent: () -> Void
     var toggleHumanize: () -> Void
     var approve: (AgentRunner.Decision) -> Void
+    var attach: ([URL]) -> Void
+    var pickAttachments: () -> Void
+    var removeAttachment: (Attachment) -> Void
+    var pauseAgent: () -> Void
+    var stopAgent: () -> Void
 }
 
 /// Dimensions : normales, ou réduites en mode discret.
@@ -66,6 +71,13 @@ struct HUDView: View {
         .padding(OverlayController.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
         .coordinateSpace(name: "hud")
+        // Fichiers ou dossiers glissés sur la bulle : joints à la prochaine question.
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            guard state.canType, !files.isEmpty else { return false }
+            actions.attach(files)
+            return true
+        }
         .animation(.spring(response: 0.46, dampingFraction: 0.8), value: state.phase)
         .animation(.spring(response: 0.4, dampingFraction: 0.86), value: state.isStreaming)
         .animation(.spring(response: 0.35, dampingFraction: 0.86), value: state.pendingApproval)
@@ -81,6 +93,7 @@ struct HUDView: View {
 
     @ViewBuilder
     private var head: some View {
+        if state.growsUp { chips }
         if state.phase == .listening {
             ListeningPill(state: state, ns: ns)
                 .transition(.scale(scale: 0.6, anchor: cornerPoint).combined(with: .opacity))
@@ -88,11 +101,21 @@ struct HUDView: View {
             ChatBar(state: state, actions: actions, mirrored: state.growsLeft, ns: ns)
                 .transition(.scale(scale: 0.6, anchor: cornerPoint).combined(with: .opacity))
         }
+        if !state.growsUp { chips }
+    }
+
+    /// Pièces jointes de la prochaine question.
+    @ViewBuilder
+    private var chips: some View {
+        if !state.attachments.isEmpty && (state.phase == .listening || state.canType) {
+            AttachmentChips(state: state, actions: actions, alignment: hAlign)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: cornerPoint)))
+        }
     }
 
     @ViewBuilder
     private var card: some View {
-        if state.phase == .typing && state.typed.isEmpty && !state.agentArmed && !state.discreet {
+        if state.phase == .typing && state.typed.isEmpty && !state.agentArmed && !state.discreet && state.attachments.isEmpty {
             QuickActionsRow(state: state, actions: actions, alignment: hAlign)
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: cornerPoint)))
         } else if state.phase.showsCard {
@@ -205,7 +228,8 @@ struct ChatBar: View {
                     .help("Mode privé : rien n'est enregistré")
             }
             if state.canType {
-                if !state.discreet { humanizeToggle }
+                if !state.discreet && !state.agentPaused { attachButton }
+                if !state.discreet && !state.agentPaused { humanizeToggle }
                 agentToggle
                 sendButton
             } else {
@@ -214,6 +238,18 @@ struct ChatBar: View {
                     .frame(width: 26, height: 26)
             }
         }
+    }
+
+    private var attachButton: some View {
+        Button(action: actions.pickAttachments) {
+            Image(systemName: "paperclip")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.secondary.opacity(0.7))
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Joindre des fichiers ou un dossier (ou glisse-les sur la bulle)")
     }
 
     private var humanizeToggle: some View {
@@ -245,7 +281,7 @@ struct ChatBar: View {
     }
 
     private var sendButton: some View {
-        let empty = state.typed.trimmingCharacters(in: .whitespaces).isEmpty
+        let empty = state.typed.trimmingCharacters(in: .whitespaces).isEmpty && !state.agentPaused
         let size: CGFloat = state.discreet ? 22 : 28
         return Button(action: send) {
             Image(systemName: "arrow.up")
@@ -265,6 +301,8 @@ struct ChatBar: View {
     }
 
     private var placeholder: String {
+        if state.agentPaused { return "En pause · une précision ? (↩ pour reprendre)" }
+        if state.agentArmed && state.agentCanResume { return "Nouvelle consigne pour l'agent (il garde le contexte)…" }
         if state.agentArmed { return "Que dois-je faire ?" }
         if state.phase == .answering && !state.bubbleClickable { return "⌥-clic ici pour une question de suivi…" }
         return state.phase == .answering || state.followUp ? "Question de suivi…" : "Demande-moi ce que tu vois…"
@@ -272,7 +310,8 @@ struct ChatBar: View {
 
     private func send() {
         let q = state.typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        // En pause, ↩ sans texte reprend simplement la tâche.
+        guard !q.isEmpty || state.agentPaused else { return }
         actions.submit(q)
     }
 
@@ -326,6 +365,15 @@ struct AnswerCard: View {
                     .font(.system(size: 13.5))
                     .fixedSize(horizontal: false, vertical: true)
             }
+        case .answering where state.agentPaused:
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "pause.circle.fill").foregroundStyle(Palette.accent)
+                Text("Tu as la main. Écris une précision si tu veux, puis ↩" +
+                     (Command.pauseAgent.shortcutLabel.map { " ou \($0)" } ?? "") + " pour reprendre.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case .answering where state.agentRunning:
             if !state.narration.isEmpty {
                 Text(state.narration)
@@ -372,8 +420,8 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "cursorarrow.click.2").foregroundStyle(Palette.accent)
-                Text(state.agentRunning ? "Agent · \(state.agentSteps.count) action\(state.agentSteps.count > 1 ? "s" : "")"
-                                        : "Tâche terminée · \(state.agentSteps.count) action\(state.agentSteps.count > 1 ? "s" : "")")
+                Text((state.agentPaused ? "En pause · " : state.agentRunning ? "Agent · " : "Tâche terminée · ")
+                     + "\(state.agentSteps.count) action\(state.agentSteps.count > 1 ? "s" : "")")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 if state.agentAuto && state.agentRunning {
@@ -386,12 +434,20 @@ struct AnswerCard: View {
                         .help("Mode automatique : l'agent agit sans demander. " + (Command.closeBubble.shortcutLabel.map { "\($0) pour l'arrêter." } ?? ""))
                 }
                 Spacer()
+                if state.agentRunning || state.agentCanResume {
+                    Button(state.agentPaused ? "Reprendre" : state.agentRunning ? "Pause" : "Relancer") { actions.pauseAgent() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Palette.accent)
+                        .help((state.agentPaused ? "Reprendre la tâche" : state.agentRunning ? "Mettre en pause : tu reprends la main"
+                               : "Relancer l'agent avec toute la conversation") + (Command.pauseAgent.shortcutLabel.map { " (\($0))" } ?? ""))
+                }
                 if state.agentRunning {
-                    Button("Arrêter") { actions.close() }
+                    Button("Arrêter") { actions.stopAgent() }
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.red)
-                        .help(Command.closeBubble.shortcutLabel.map { "Arrêter l'agent (\($0))" } ?? "Arrêter l'agent")
+                        .help(Command.stopAgent.helpText + " — la conversation est gardée pour le relancer")
                 }
             }
             if !state.discreet {
@@ -417,6 +473,7 @@ struct AnswerCard: View {
         HStack(spacing: 4) {
             Text([state.modelName, state.frameCount > 0 && !state.isAgentTask
                     ? "\(state.frameCount) capture\(state.frameCount > 1 ? "s" : "")" : nil,
+                  state.sentAttachments > 0 ? "\(state.sentAttachments) pièce\(state.sentAttachments > 1 ? "s" : "") jointe\(state.sentAttachments > 1 ? "s" : "")" : nil,
                   state.privateMode ? "privé" : nil, state.humanize ? "humanize" : nil]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.system(size: 11))
@@ -452,8 +509,9 @@ struct ApprovalBar: View {
                 Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                 Text(text)
                     .font(.system(size: 13, weight: .medium))
-                    .lineLimit(2)
+                    .lineLimit(8) // une commande à approuver doit rester lisible
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(text)
             }
             HStack(spacing: 8) {
                 Button("Arrêter") { actions.approve(.stop) }
@@ -566,5 +624,53 @@ struct QuickActionsRow: View {
             }
         }
         .fixedSize()
+    }
+}
+
+// MARK: - Pièces jointes
+
+struct AttachmentChips: View {
+    @ObservedObject var state: AppState
+    var actions: HUDActions
+    var alignment: HorizontalAlignment
+
+    var body: some View {
+        // Quelques puces par ligne, alignées du côté du curseur.
+        let rows = stride(from: 0, to: state.attachments.count, by: 3).map { Array(state.attachments[$0..<min($0 + 3, state.attachments.count)]) }
+        VStack(alignment: alignment, spacing: 6) {
+            ForEach(rows.indices, id: \.self) { i in
+                HStack(spacing: 6) {
+                    ForEach(rows[i]) { a in chip(a) }
+                }
+            }
+        }
+        .frame(maxWidth: HUDMetrics.for(state).width, alignment: Alignment(horizontal: alignment, vertical: .center))
+    }
+
+    private func chip(_ a: Attachment) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: a.symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.accent)
+            Text(a.name)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 120)
+            Button { actions.removeAttachment(a) } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Retirer")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 9)
+        .padding(.vertical, 5)
+        .fixedSize()
+        .glass(Capsule())
+        .help(a.url.path)
     }
 }
