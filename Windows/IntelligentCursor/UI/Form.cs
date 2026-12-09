@@ -31,7 +31,7 @@ internal static class Form
             if (r is FrameworkElement fe && fe.Margin == default) fe.Margin = new Thickness(14, 10, 14, 10);
             inner.Children.Add(r);
         }
-        col.Children.Add(new Border
+        col.Children.Add(new SmoothBorder
         {
             Child = inner,
             CornerRadius = new CornerRadius(8),
@@ -154,6 +154,7 @@ internal static class Form
     /// Fenêtre de réglages au style Windows 11 (thème Fluent, fond Mica, barre de titre sombre si besoin).
     public static void StyleWindow(Window w)
     {
+        w.UseLayoutRounding = true;
         try { w.ThemeMode = ThemeMode.System; } catch (Exception e) { Log.Info($"Thème Fluent indisponible : {e.Message}"); }
         w.FontFamily = Theme.Font;
         TextOptions.SetTextFormattingMode(w, TextFormattingMode.Ideal);
@@ -167,7 +168,7 @@ internal static class Form
 }
 
 /// Pastille cliquable (modèles d'instructions).
-internal sealed class Chip : Border
+internal sealed class Chip : SmoothBorder
 {
     private readonly TextBlock text;
     public Chip(string title, Action click)

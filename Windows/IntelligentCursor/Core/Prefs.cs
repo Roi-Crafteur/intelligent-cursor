@@ -54,7 +54,7 @@ internal static class ModelChoiceExt
 internal static class Prefs
 {
     private static readonly object Gate = new();
-    private static readonly string Dir = Path.Combine(
+    internal static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IntelligentCursor");
     private static string FilePath => Path.Combine(Dir, "settings.json");
     private static string KeyPath => Path.Combine(Dir, "apikey.bin");

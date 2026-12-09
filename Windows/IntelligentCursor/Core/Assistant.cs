@@ -23,6 +23,8 @@ internal sealed class Assistant
 
     /// Historique de la conversation (ajout seulement), pour les questions de suivi.
     private readonly List<JsonObject> history = new();
+    /// Même chose pour les autres fournisseurs (format Chat Completions, sans les captures des tours précédents).
+    private readonly List<JsonObject> compatHistory = new();
     private DateTime lastExchange = DateTime.MinValue;
     private const double FollowUpWindow = 180;
     private const int MaxTurns = 6;
@@ -59,8 +61,10 @@ internal sealed class Assistant
         speech.Warm(Prefs.Language);
     }
 
-    private bool HasConversation => !Prefs.PrivateMode && history.Count > 0
-        && (DateTime.Now - lastExchange).TotalSeconds < FollowUpWindow && history.Count < MaxTurns * 2;
+    private bool HasConversation => !Prefs.PrivateMode && ActiveHistory.Count > 0
+        && (DateTime.Now - lastExchange).TotalSeconds < FollowUpWindow && ActiveHistory.Count < MaxTurns * 2;
+
+    private List<JsonObject> ActiveHistory => ProviderInfo.Current == Provider.Anthropic ? history : compatHistory;
 
     // MARK: - Déclencheurs
 
@@ -300,6 +304,7 @@ internal sealed class Assistant
     public void NewConversation()
     {
         history.Clear();
+        compatHistory.Clear();
         container = null;
         lastExchange = DateTime.MinValue;
         State.FollowUp = false;
@@ -310,9 +315,9 @@ internal sealed class Assistant
 
     private bool Preflight()
     {
-        if (Prefs.ApiKey == null)
+        if (!ProviderInfo.HasCredentials)
         {
-            Log.Error("Pas de clé API");
+            Log.Error($"Pas de clé API ({ProviderInfo.Current.ShortName()})");
             OpenSettings();
             return false;
         }
@@ -354,7 +359,9 @@ internal sealed class Assistant
     private async void Ask(string question, string? display = null, bool forceQuestion = false)
     {
         if (State.AgentArmed && !forceQuestion) { RunAgent(question); return; }
-        if (Prefs.ApiKey is not string apiKey) { OpenSettings(); return; }
+        var provider = ProviderInfo.Current;
+        var apiKey = provider.Key();
+        if (!provider.IsReady()) { OpenSettings(); return; }
         StopCapturing();
         State.Question = display ?? question;
         State.FinalAnswer = null;
@@ -364,7 +371,7 @@ internal sealed class Assistant
         State.Phase = Phase.Thinking;
         State.IsStreaming = true;
         var model = Prefs.Model;
-        State.ModelName = model.ShortName();
+        State.ModelName = provider == Provider.Anthropic ? model.ShortName() : provider.ModelLabel();
         Overlay.Open(key: false);
         // Question envoyée : la bulle rend le clavier à l'app (la page retrouve le focus)
         // et redevient traversante pour la souris. Maj-clic sur la barre pour une question de suivi.
@@ -393,6 +400,11 @@ internal sealed class Assistant
             lastFrame = frames[^1];
             State.FrameCount = frames.Count;
 
+            if (provider != Provider.Anthropic)
+            {
+                await AskCompatible(provider, apiKey, question, frames, ct);
+                return;
+            }
             if (!HasConversation) { history.Clear(); container = null; }
             var userMessage = new JsonObject { ["role"] = "user", ["content"] = Content(question, frames) };
             // Messages de cet échange : question, puis réponses et résultats d'outils éventuels.
@@ -406,7 +418,7 @@ internal sealed class Assistant
             {
                 rounds++;
                 pendingSeparator = true;
-                result = await client.StreamAsync(apiKey, model, Prefs.Effort, system, history.Concat(turn).ToList(),
+                result = await client.StreamAsync(apiKey!, model, Prefs.Effort, system, history.Concat(turn).ToList(),
                     web ? WebTools.Definitions() : null, ct, Receive, BlockStarted, container);
                 if (ct.IsCancellationRequested) return;
                 container = result.Container ?? container;
@@ -436,8 +448,73 @@ internal sealed class Assistant
         {
             if (ct.IsCancellationRequested) return;
             Log.Error("Question", e);
-            ShowError(e is ClaudeException ? e.Message : $"Connexion impossible : {e.Message}");
+            ShowError(e is ClaudeException or ProviderException ? e.Message : $"Connexion impossible : {e.Message}");
         }
+    }
+
+    // MARK: - Question → autre fournisseur (API compatible OpenAI)
+
+    private async Task AskCompatible(Provider provider, string? key, string question, List<CapturedFrame> frames, CancellationToken ct)
+    {
+        var model = provider.Model();
+        if (model.Length == 0)
+        {
+            ShowError($"Choisis un modèle {provider.ShortName()} dans Réglages › Intelligence.");
+            return;
+        }
+        if (!HasConversation) compatHistory.Clear();
+        // Pas de recherche web ici : elle passe par les outils serveur d'Anthropic.
+        var system = Prompts.SystemPrompt(Prefs.CustomInstructions, false, State.Humanize);
+        var context = Context(question, frames);
+        var user = new JsonObject { ["role"] = "user", ["content"] = CompatContent(provider, context, frames) };
+        bool withoutImages = false;
+        CompatClient.Result result;
+        try
+        {
+            result = await CompatClient.StreamAsync(provider, key, model, system, compatHistory.Append(user).ToList(), ct, Receive);
+        }
+        catch (ProviderException e) when (e.ImagesRejected && rawAnswer.Length == 0 && !ct.IsCancellationRequested)
+        {
+            // Modèle sans vision : on repose la question sans la capture d'écran.
+            Log.Info($"{provider.ShortName()} : images refusées, nouvel essai sans capture ({e.Message})");
+            withoutImages = true;
+            user["content"] = context + "\n\n(No screenshot: this model cannot read images. Answer from the question alone and do not output point tags.)";
+            result = await CompatClient.StreamAsync(provider, key, model, system, compatHistory.Append(user).ToList(), ct, Receive);
+        }
+        if (ct.IsCancellationRequested) return;
+
+        State.Activity = null;
+        State.IsStreaming = false;
+        if (State.Phase == Phase.Thinking) State.Phase = Phase.Answering;
+        if (result.Text.Trim().Length == 0)
+        {
+            ShowError($"{provider.ShortName()} n'a rien répondu ({result.FinishReason ?? "réponse vide"}). Essaie un autre modèle.");
+            return;
+        }
+        if (Speaks) speaker.Update(Prompts.Spoken(State.Answer, State.FinalAnswer), Prefs.Language, true);
+        ScheduleAutoHide();
+        if (withoutImages) State.Note = $"Ce modèle ne lit pas les images : réponse sans capture d'écran. Choisis un modèle « vision » pour qu'il voie ton écran.";
+        else if (result.FinishReason == "length") State.Note = "Réponse coupée (limite de longueur du modèle).";
+        Record("question", State.FrameCount, lastFrame?.Jpeg);
+        if (State.PrivateMode) return;
+        // Historique sans images : les tours suivants envoient leur propre capture.
+        compatHistory.Add(new JsonObject { ["role"] = "user", ["content"] = context });
+        compatHistory.Add(new JsonObject { ["role"] = "assistant", ["content"] = result.Text });
+        lastExchange = DateTime.Now;
+    }
+
+    private static JsonNode CompatContent(Provider provider, string context, List<CapturedFrame> frames)
+    {
+        var parts = new JsonArray();
+        foreach (var f in frames)
+        {
+            var dataUrl = "data:image/jpeg;base64," + Convert.ToBase64String(f.Jpeg);
+            // Mistral attend l'URL directement, les autres un objet { url }.
+            JsonNode image = provider == Provider.Mistral ? JsonValue.Create(dataUrl) : new JsonObject { ["url"] = dataUrl };
+            parts.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = image });
+        }
+        parts.Add(new JsonObject { ["type"] = "text", ["text"] = context });
+        return parts;
     }
 
     private static JsonObject Message(string role, List<JsonObject> blocks) =>
@@ -495,15 +572,22 @@ internal sealed class Assistant
                 ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = "image/jpeg", ["data"] = Convert.ToBase64String(f.Jpeg) },
             });
         }
+        blocks.Add(new JsonObject { ["type"] = "text", ["text"] = Context(question, frames) });
+        return blocks;
+    }
+
+    /// Texte joint aux captures : taille, position de la souris, sélection, puis la question.
+    private string Context(string question, List<CapturedFrame> frames)
+    {
         var last = frames[^1];
         var context = $"Last screenshot size: {last.Width}x{last.Height} px.";
+        if (frames.Count > 1) context = $"{frames.Count} screenshots, in order. " + context;
         if (last.CursorInImage is { } c)
             context += $" The user's mouse cursor is at ({c.X}, {c.Y}) in it — \"this\", \"here\" or \"ça\" usually refers to what is under or near the cursor.";
         if (!Prefs.Pointing) context += " Pointing is disabled: do not output point tags.";
         if (State.Selection is string sel)
             context += $"\n\nText currently selected by the user in the frontmost app (\"this\", \"ça\" refers to it):\n<selected_text>\n{sel}\n</selected_text>";
-        blocks.Add(new JsonObject { ["type"] = "text", ["text"] = $"{context}\n\nQuestion: {question}" });
-        return blocks;
+        return $"{context}\n\nQuestion: {question}";
     }
 
     private void Receive(string delta)
@@ -593,7 +677,12 @@ internal sealed class Assistant
 
     private async void RunAgent(string task)
     {
-        if (Prefs.ApiKey is not string apiKey) { OpenSettings(); return; }
+        if (Prefs.ApiKey is not string apiKey)
+        {
+            if (ProviderInfo.Current == Provider.Anthropic) OpenSettings();
+            else ShowError("Le mode Agent fonctionne avec Claude : ajoute aussi une clé Anthropic dans Réglages › Intelligence (tes questions resteront sur " + ProviderInfo.Current.ShortName() + ").");
+            return;
+        }
         Log.Info($"Agent : nouvelle tâche ({(Prefs.AgentConfirm ? "avec validation" : "AUTOMATIQUE")})");
         StopCapturing();
         State.Question = task;

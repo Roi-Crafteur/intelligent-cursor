@@ -192,7 +192,7 @@ internal sealed class HudWindow : Window
         (agentBtn, agentGlyph) = RoundToggle(Icons.Agent, () => actions.ToggleAgent());
         sendGlyph = Theme.Glyph(Icons.Up, 12);
         sendGlyph.FontWeight = FontWeights.Bold;
-        sendBtn = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Child = sendGlyph, Cursor = Cursors.Hand };
+        sendBtn = new SmoothBorder { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Child = sendGlyph, Cursor = Cursors.Hand };
         sendBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; Send(); };
         trailing = Theme.Row(6, privateGlyph, humanizeBtn, agentBtn, sendBtn, spinner);
         foreach (FrameworkElement c in trailing.Children) c.VerticalAlignment = VerticalAlignment.Center;
@@ -221,9 +221,9 @@ internal sealed class HudWindow : Window
             var btn = new PillButton(content, () => actions.Quick(qa), Theme.GlassFill, Theme.Frozen(Theme.Dark ? Color.FromArgb(0xF0, 0x34, 0x34, 0x3C) : Colors.White))
             {
                 BorderBrush = Theme.GlassStroke,
-                BorderThickness = new Thickness(0.8),
-                Effect = Theme.Shadow(0.1, 12, 3),
+                BorderThickness = new Thickness(1),
             };
+            btn.SetShadow(0.08, 12, 3);
             quickButtons.Add(btn);
             buttons.Children.Add(btn);
         }
@@ -236,7 +236,7 @@ internal sealed class HudWindow : Window
 
         agentTitle = Theme.Text("", 11.5, FontWeights.SemiBold, Theme.SecondaryBrush);
         autoBadge = Theme.Text("AUTO", 9.5, FontWeights.Bold, Theme.AccentBrush);
-        autoBadgeBox = new Border { Child = autoBadge, CornerRadius = new CornerRadius(100), Background = Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.14)), Padding = new Thickness(5, 1, 5, 1.5), VerticalAlignment = VerticalAlignment.Center };
+        autoBadgeBox = new SmoothBorder { Child = autoBadge, CornerRadius = new CornerRadius(100), Background = Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.14)), Padding = new Thickness(5, 1, 5, 1.5), VerticalAlignment = VerticalAlignment.Center };
         stopAgent = Theme.Text("Arrêter", 11.5, FontWeights.SemiBold, Theme.Frozen(Theme.Red));
         stopAgent.Cursor = Cursors.Hand;
         stopAgent.MouseLeftButtonUp += (_, e) => { e.Handled = true; actions.Close(); };
@@ -289,7 +289,7 @@ internal sealed class HudWindow : Window
         finalCopy.Margin = new Thickness(10, 0, 0, 0);
         finalGrid.Children.Add(finalCopy);
         finalGrid.Children.Add(finalText);
-        finalBox = new Border
+        finalBox = new SmoothBorder
         {
             Child = finalGrid,
             CornerRadius = new CornerRadius(12),
@@ -338,7 +338,7 @@ internal sealed class HudWindow : Window
         approvalButtons.Children.Add(rightButtons);
         var approvalHead = Theme.Row(8, Theme.Glyph(Icons.Hand, 13, Theme.Frozen(Theme.Orange)), approvalText);
         approvalText.MaxWidth = HudMetrics.Normal.Width - 80;
-        approvalBar = new Border
+        approvalBar = new SmoothBorder
         {
             Child = Theme.Column(10, approvalHead, approvalButtons),
             Padding = new Thickness(12),
@@ -387,7 +387,7 @@ internal sealed class HudWindow : Window
     private static (Border, TextBlock) RoundToggle(string glyph, Action click)
     {
         var g = Theme.Glyph(glyph, 11.5);
-        var b = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Child = g, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        var b = new SmoothBorder { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Child = g, Cursor = Cursors.Hand, Background = Brushes.Transparent };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         return (b, g);
     }

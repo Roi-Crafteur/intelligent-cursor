@@ -74,7 +74,7 @@ internal sealed class App : Application
 
         hotkeys = new HotkeyMonitor();
         assistant = new Assistant(state);
-        assistant.OpenSettings = () => ShowSettings(intelligence: Prefs.ApiKey == null);
+        assistant.OpenSettings = () => ShowSettings(intelligence: !ProviderInfo.HasCredentials);
 
         hotkeys.OnHoldStart = assistant.HoldStarted;
         hotkeys.OnHoldEnd = assistant.HoldEnded;
@@ -109,7 +109,7 @@ internal sealed class App : Application
         listener.Start();
 
         Updater.Shared.Start();
-        if (Prefs.ApiKey == null) ShowSettings(intelligence: true);
+        if (!ProviderInfo.HasCredentials) ShowSettings(intelligence: true);
         else
         {
             tray?.ShowBalloonTip(4000, "Intelligent Cursor est prêt",

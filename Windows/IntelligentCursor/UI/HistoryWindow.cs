@@ -141,11 +141,11 @@ internal sealed class HistoryWindow : Window
                 bmp.UriSource = new Uri(path);
                 bmp.EndInit();
                 var img = new Image { Source = bmp, Stretch = Stretch.Uniform, MaxHeight = 260, HorizontalAlignment = HorizontalAlignment.Left };
-                col.Children.Add(new Border
+                col.Children.Add(new SmoothBorder
                 {
                     Child = img,
                     CornerRadius = new CornerRadius(10),
-                    ClipToBounds = true,
+                    ClipContent = true,
                     BorderBrush = Theme.Fill(0.1),
                     BorderThickness = new Thickness(1),
                     HorizontalAlignment = HorizontalAlignment.Left,

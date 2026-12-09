@@ -185,7 +185,7 @@ internal sealed class CommandsPage : ContentControl
         !((a == CommandScope.Answer && b == CommandScope.Approval) || (a == CommandScope.Approval && b == CommandScope.Answer));
 
     /// Bouton « clique puis appuie sur ta combinaison » (déclencheur ou commande).
-    private sealed class KeyRecorder : Border
+    private sealed class KeyRecorder : SmoothBorder
     {
         private readonly Window window;
         private readonly Stack caps;

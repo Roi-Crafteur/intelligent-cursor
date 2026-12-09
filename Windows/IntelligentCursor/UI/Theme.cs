@@ -123,17 +123,20 @@ internal static class Theme
     };
 
     /// Panneau « verre » : arrondi, translucide, liseré lumineux et ombre douce.
-    public static Border Glass(UIElement? child, double radius, bool shadow = true, Thickness? padding = null) => new()
+    public static SmoothBorder Glass(UIElement? child, double radius, bool shadow = true, Thickness? padding = null)
     {
-        Child = child,
-        CornerRadius = new CornerRadius(radius),
-        Background = GlassFill,
-        BorderBrush = GlassStroke,
-        BorderThickness = new Thickness(0.8),
-        Padding = padding ?? new Thickness(0),
-        Effect = shadow ? Shadow() : null,
-        SnapsToDevicePixels = true,
-    };
+        var b = new SmoothBorder
+        {
+            Child = child,
+            CornerRadius = new CornerRadius(radius),
+            Background = GlassFill,
+            BorderBrush = GlassStroke,
+            BorderThickness = new Thickness(1),
+            Padding = padding ?? new Thickness(0),
+        };
+        if (shadow) b.SetShadow(0.16, 30, 8);
+        return b;
+    }
 
     public static Stack Row(double spacing, params UIElement[] children) => new Stack(Orientation.Horizontal, spacing, children);
     public static Stack Column(double spacing, params UIElement[] children) => new Stack(Orientation.Vertical, spacing, children);

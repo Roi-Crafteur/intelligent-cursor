@@ -266,7 +266,7 @@ internal sealed class Spinner : Grid
 }
 
 /// Bouton rond discret avec un glyphe (copier, fermer…).
-internal sealed class IconButton : Border
+internal sealed class IconButton : SmoothBorder
 {
     private readonly TextBlock glyph;
     public Action? Click;
@@ -292,7 +292,7 @@ internal sealed class IconButton : Border
 }
 
 /// Bouton capsule générique (contenu libre), avec survol.
-internal class PillButton : Border
+internal class PillButton : SmoothBorder
 {
     public Action? Click;
     private Brush normal;
@@ -321,7 +321,7 @@ internal class PillButton : Border
 }
 
 /// Touche de clavier dessinée (« Ctrl droit », « C »…).
-internal sealed class Keycap : Border
+internal sealed class Keycap : SmoothBorder
 {
     public Keycap(string text, bool small = false)
     {
@@ -342,13 +342,13 @@ internal sealed class Keycap : Border
         Background = Theme.Frozen(Theme.Dark ? Color.FromRgb(0x3A, 0x3A, 0x40) : Colors.White);
         BorderBrush = Theme.Fill(0.14);
         BorderThickness = new Thickness(0.6);
-        Effect = new DropShadowEffect { Opacity = 0.16, BlurRadius = 1.5, ShadowDepth = 1, Direction = 270 };
+        SetShadow(0.12, 2, 1);
         Margin = new Thickness(0, 0, 4, 0);
     }
 }
 
 /// Interrupteur (style iOS / Windows 11).
-internal sealed class Switch : Border
+internal sealed class Switch : SmoothBorder
 {
     private readonly Ellipse knob;
     private readonly TranslateTransform move = new();
@@ -397,9 +397,9 @@ internal sealed class Switch : Border
 }
 
 /// Contrôle segmenté (choix exclusif).
-internal sealed class Segmented : Border
+internal sealed class Segmented : SmoothBorder
 {
-    private readonly List<(string Value, Border Item, TextBlock Label)> items = new();
+    private readonly List<(string Value, SmoothBorder Item, TextBlock Label)> items = new();
     public event Action<string>? Changed;
     public string Value { get; private set; }
 
@@ -414,7 +414,7 @@ internal sealed class Segmented : Border
         {
             var label = Theme.Text(title, 12.5, FontWeights.Medium);
             label.HorizontalAlignment = HorizontalAlignment.Center;
-            var item = new Border { Child = label, CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 5, 12, 5), Cursor = Cursors.Hand };
+            var item = new SmoothBorder { Child = label, CornerRadius = new CornerRadius(6), Padding = new Thickness(12, 5, 12, 5), Cursor = Cursors.Hand };
             var val = v;
             item.MouseLeftButtonUp += (_, e) => { e.Handled = true; Select(val, true); };
             items.Add((v, item, label));
@@ -431,7 +431,7 @@ internal sealed class Segmented : Border
         {
             bool on = val == v;
             item.Background = on ? Theme.Frozen(Theme.Dark ? Color.FromRgb(0x4A, 0x4A, 0x52) : Colors.White) : Brushes.Transparent;
-            item.Effect = on ? new DropShadowEffect { Opacity = 0.14, BlurRadius = 3, ShadowDepth = 1, Direction = 270 } : null;
+            item.SetShadow(on ? 0.12 : 0, 4, 1);
             label.Foreground = on ? Theme.PrimaryBrush : Theme.SecondaryBrush;
         }
         if (notify) Changed?.Invoke(v);

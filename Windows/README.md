@@ -12,6 +12,15 @@ Assistant IA au curseur : maintiens une touche pour parler, double-appuie pour �
    - la **Reconnaissance vocale en ligne** ;
    - la **langue de dictée** (français).
 
+## Autres IA
+
+Dans **Réglages › Intelligence › Fournisseur**, tu peux répondre avec une autre IA que Claude :
+- en ligne : ChatGPT (OpenAI), Gemini (Google), NVIDIA NIM, Mistral, Groq, DeepSeek, Grok (xAI), OpenRouter ;
+- sur ton PC : un modèle local avec Ollama ou LM Studio ;
+- n'importe quel serveur compatible OpenAI.
+
+Colle la clé du fournisseur, puis choisis un modèle. **Charger la liste** affiche les modèles disponibles ; prends-en un qui lit les images pour qu'il voie ton écran. La recherche web et le mode Agent restent avec Claude.
+
 ## Utilisation
 
 | Geste | Effet |

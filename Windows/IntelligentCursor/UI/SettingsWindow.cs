@@ -47,7 +47,7 @@ internal sealed class SettingsWindow : Window
         {
             var g = Theme.Glyph(glyph, 12);
             var l = Theme.Text(title, 12.5, FontWeights.Medium);
-            var p = new Border { Child = Theme.Row(6, g, l), Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(100), Cursor = Cursors.Hand, Background = Brushes.Transparent };
+            var p = new SmoothBorder { Child = Theme.Row(6, g, l), Padding = new Thickness(12, 6, 12, 6), CornerRadius = new CornerRadius(100), Cursor = Cursors.Hand, Background = Brushes.Transparent };
             var tt = t;
             p.MouseLeftButtonUp += (_, _) => Select(tt);
             pills.Add((t, p, g, l));
@@ -67,7 +67,7 @@ internal sealed class SettingsWindow : Window
         root.Children.Add(scroll);
         Content = root;
 
-        var first = Prefs.ApiKey == null ? Tab.Intelligence : !hookRunning() ? Tab.Permissions : Tab.General;
+        var first = !ProviderInfo.HasCredentials ? Tab.Intelligence : !hookRunning() ? Tab.Permissions : Tab.General;
         Select(first);
         Closed += (_, _) =>
         {
@@ -185,44 +185,20 @@ internal sealed class SettingsWindow : Window
     {
         var col = new Stack(Orientation.Vertical, 0);
 
-        // Clé API
-        var key = new PasswordBox { Password = Prefs.ApiKey ?? "", MinWidth = 260, VerticalContentAlignment = VerticalAlignment.Center };
-        var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
-        var keyStatus = Theme.Text("", 11.5, brush: Theme.SecondaryBrush);
-        void SyncKey()
+        // Fournisseur : Claude (toutes les fonctions) ou une API compatible OpenAI.
+        var holder = new ContentControl();
+        void ShowProvider(Provider p) => holder.Content = ProviderPanel(p);
+        var picker = Form.Picker(ProviderInfo.All.Select(p => (p.Id(), p.Label())), ProviderInfo.Current.Id(), v =>
         {
-            bool stored = Prefs.ApiKey != null;
-            dot.Fill = Theme.Frozen(stored ? Theme.Green : Theme.Orange);
-            keyStatus.Text = stored ? "Clé enregistrée (chiffrée pour ta session Windows)" : "Colle ta clé puis clique sur Enregistrer";
-        }
-        Button? save = null;
-        async void Save()
-        {
-            var k = key.Password.Trim();
-            if (k.Length == 0) return;
-            Prefs.SaveApiKey(k);
-            SyncKey();
-            if (save == null) return;
-            save.Content = "Enregistrée";
-            await Task.Delay(1500);
-            save.Content = "Enregistrer";
-        }
-        save = Form.Button("Enregistrer", Save, accent: true);
-        key.KeyDown += (_, e) => { if (e.Key == Key.Enter) Save(); };
-        var paste = Form.Button("Coller", () =>
-        {
-            if (ClipboardHelper.GetText() is string s) key.Password = s.Trim();
+            ProviderInfo.Current = ProviderInfo.FromId(v);
+            ShowProvider(ProviderInfo.Current);
         });
-        paste.ToolTip = "Coller depuis le presse-papiers";
-        var keyRow = new DockPanel();
-        var keyButtons = Theme.Row(8, paste, save);
-        keyButtons.Margin = new Thickness(8, 0, 0, 0);
-        DockPanel.SetDock(keyButtons, Dock.Right);
-        keyRow.Children.Add(keyButtons);
-        keyRow.Children.Add(key);
-        var statusRow = Form.Row(Theme.Row(6, dot, keyStatus), Form.Link("Créer une clé", () => Form.Open("https://platform.claude.com/settings/keys")));
-        SyncKey();
-        col.Children.Add(Form.Section("Clé API Anthropic", null, keyRow, statusRow));
+        picker.MinWidth = 260;
+        col.Children.Add(Form.Section("Fournisseur",
+            "Claude a toutes les fonctions. Les autres répondent à tes questions et voient ton écran si le modèle lit les images ; la recherche web et le mode Agent restent avec Claude (clé Anthropic).",
+            Form.Row(Theme.Text("Répondre avec", 13), picker)));
+        col.Children.Add(holder);
+        ShowProvider(ProviderInfo.Current);
 
         // Style
         col.Children.Add(Form.Section("Style des réponses",
@@ -261,13 +237,117 @@ internal sealed class SettingsWindow : Window
         col.Children.Add(Form.Section("Instructions personnalisées", "Appliquées à chaque question, avant le style par défaut.",
             Form.Placeholder(custom, "Ex. : Réponds uniquement par la réponse, sans explication."), chipRow));
 
-        // Modèle
-        var effort = new Segmented([("low", "Rapide"), ("medium", "Équilibrée"), ("high", "Approfondie")], Prefs.Effort);
-        effort.Changed += v => Prefs.Set(PrefKey.Effort, v);
-        col.Children.Add(Form.Section("Modèle", null,
-            Form.Row(Theme.Text("Modèle", 13), Form.Picker(Enum.GetValues<ModelChoice>().Select(m => (m.Id(), m.Label())), Prefs.Model.Id(), v => Prefs.Set(PrefKey.Model, v))),
-            Form.Row(Theme.Text("Réflexion", 13), effort)));
         return col;
+    }
+
+    /// Clé, adresse et modèle du fournisseur choisi.
+    private FrameworkElement ProviderPanel(Provider p)
+    {
+        var col = new Stack(Orientation.Vertical, 0);
+        col.Children.Add(Form.Section(p.NeedsKey() ? $"Clé API {p.ShortName()}" : "Clé API (facultative)", null, KeyRows(p)));
+
+        if (p == Provider.Anthropic)
+        {
+            var effort = new Segmented([("low", "Rapide"), ("medium", "Équilibrée"), ("high", "Approfondie")], Prefs.Effort);
+            effort.Changed += v => Prefs.Set(PrefKey.Effort, v);
+            col.Children.Add(Form.Section("Modèle", null,
+                Form.Row(Theme.Text("Modèle", 13), Form.Picker(Enum.GetValues<ModelChoice>().Select(m => (m.Id(), m.Label())), Prefs.Model.Id(), v => Prefs.Set(PrefKey.Model, v))),
+                Form.Row(Theme.Text("Réflexion", 13), effort)));
+            return col;
+        }
+
+        // Adresse de l'API compatible OpenAI
+        var url = new TextBox { Text = p.Url(), MinWidth = 300, VerticalContentAlignment = VerticalAlignment.Center };
+        url.TextChanged += (_, _) => p.SetUrl(url.Text);
+        var urlRow = Form.Row(Theme.Text("Adresse", 13), p.EditableUrl() ? Form.Placeholder(url, "https://…/v1") : url);
+
+        // Modèle : saisie libre, ou choisi dans la liste du fournisseur.
+        var model = new ComboBox { IsEditable = true, MinWidth = 300, IsTextSearchEnabled = false };
+        if (p.DefaultModel() is { Length: > 0 } suggestion) model.Items.Add(suggestion);
+        model.Text = p.Model();
+        model.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+            new TextChangedEventHandler((_, _) => p.SetModel(model.Text)));
+        model.SelectionChanged += (_, _) => { if (model.SelectedItem is string m) p.SetModel(m); };
+        var status = Theme.Text("", 11.5, brush: Theme.SecondaryBrush, wrap: true);
+        status.Visibility = Visibility.Collapsed;
+        Button? load = null;
+        load = Form.Button("Charger la liste", async () =>
+        {
+            load!.IsEnabled = false;
+            status.Visibility = Visibility.Visible;
+            status.Text = "Chargement des modèles…";
+            try
+            {
+                var list = await CompatClient.ListModels(p, p.Key());
+                var current = model.Text;
+                model.Items.Clear();
+                foreach (var m in list) model.Items.Add(m);
+                model.Text = current;
+                status.Text = list.Count == 0
+                    ? "Le fournisseur n'a renvoyé aucun modèle."
+                    : $"{list.Count} modèles : ouvre la liste et choisis-en un qui lit les images (vision) pour qu'il voie ton écran.";
+                if (list.Count > 0) model.IsDropDownOpen = true;
+            }
+            catch (Exception e) { status.Text = e is ProviderException ? e.Message : $"Impossible de charger la liste : {e.Message}"; }
+            finally { load.IsEnabled = true; }
+        });
+        var modelRow = Form.Row(Theme.Text("Modèle", 13), Theme.Row(8, model, load));
+
+        string footer = p switch
+        {
+            Provider.Local => "Ollama : installe-le puis télécharge un modèle qui lit les images (ex. « ollama pull gemma3 »). LM Studio : adresse http://localhost:1234/v1. Tout reste sur ton PC.",
+            Provider.Custom => "N'importe quel serveur compatible OpenAI (/v1/chat/completions) : vLLM, LocalAI, Azure OpenAI, un proxy d'entreprise…",
+            Provider.DeepSeek => "Les modèles DeepSeek ne lisent pas les images : ils répondent sans voir ton écran.",
+            _ => "Choisis un modèle qui lit les images (vision) pour qu'il voie ton écran ; sinon il répond sans la capture.",
+        };
+        col.Children.Add(Form.Section("Modèle", footer, urlRow, modelRow, status));
+        return col;
+    }
+
+    /// Champ de clé chiffrée (DPAPI) avec Coller / Enregistrer et l'état.
+    private static UIElement[] KeyRows(Provider p)
+    {
+        var key = new PasswordBox { Password = p.Key() ?? "", MinWidth = 260, VerticalContentAlignment = VerticalAlignment.Center };
+        var dot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, VerticalAlignment = VerticalAlignment.Center };
+        var keyStatus = Theme.Text("", 11.5, brush: Theme.SecondaryBrush);
+        void SyncKey()
+        {
+            bool stored = p.Key() != null;
+            dot.Fill = Theme.Frozen(stored || !p.NeedsKey() ? Theme.Green : Theme.Orange);
+            keyStatus.Text = stored ? "Clé enregistrée (chiffrée pour ta session Windows)"
+                : p.NeedsKey() ? "Colle ta clé puis clique sur Enregistrer" : "Pas de clé nécessaire pour un serveur local";
+        }
+        Button? save = null;
+        async void Save()
+        {
+            var k = key.Password.Trim();
+            if (k.Length == 0 && p.NeedsKey()) return;
+            p.SaveKey(k);
+            SyncKey();
+            if (save == null) return;
+            save.Content = "Enregistrée";
+            await Task.Delay(1500);
+            save.Content = "Enregistrer";
+        }
+        save = Form.Button("Enregistrer", Save, accent: true);
+        key.KeyDown += (_, e) => { if (e.Key == Key.Enter) Save(); };
+        var paste = Form.Button("Coller", () =>
+        {
+            if (ClipboardHelper.GetText() is string s) key.Password = s.Trim();
+        });
+        paste.ToolTip = "Coller depuis le presse-papiers";
+        var keyRow = new DockPanel();
+        var keyButtons = Theme.Row(8, paste, save);
+        keyButtons.Margin = new Thickness(8, 0, 0, 0);
+        DockPanel.SetDock(keyButtons, Dock.Right);
+        keyRow.Children.Add(keyButtons);
+        keyRow.Children.Add(key);
+        UIElement? link = p.KeyUrl() is string u
+            ? Form.Link(p == Provider.Local ? "Télécharger Ollama" : "Créer une clé", () => Form.Open(u))
+            : null;
+        var statusRow = Form.Row(Theme.Row(6, dot, keyStatus), link);
+        SyncKey();
+        return [keyRow, statusRow];
     }
 
     // MARK: - Autorisations
