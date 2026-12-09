@@ -137,6 +137,28 @@ internal static class Form
     }
 
     /// Champ de texte avec texte indicatif.
+    /// Petit champ numérique (chiffres seulement), borné à [min, max] quand il perd le focus.
+    public static TextBox NumberBox(int value, int min, int max, Action<int> changed, double width = 64)
+    {
+        var box = new TextBox { Text = value.ToString(), Width = width, TextAlignment = TextAlignment.Right, VerticalContentAlignment = VerticalAlignment.Center };
+        box.PreviewTextInput += (_, e) => e.Handled = !e.Text.All(char.IsDigit);
+        DataObject.AddPastingHandler(box, (_, e) =>
+        {
+            if (!(e.DataObject.GetData(typeof(string)) is string t && t.All(char.IsDigit))) e.CancelCommand();
+        });
+        box.TextChanged += (_, _) =>
+        {
+            if (int.TryParse(box.Text, out var n) && n >= min && n <= max) changed(n);
+        };
+        box.LostFocus += (_, _) =>
+        {
+            int n = int.TryParse(box.Text, out var v) ? Math.Clamp(v, min, max) : min;
+            if (box.Text != n.ToString()) box.Text = n.ToString();
+            changed(n);
+        };
+        return box;
+    }
+
     public static Grid Placeholder(TextBox box, string hint)
     {
         var g = new Grid();

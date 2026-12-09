@@ -17,7 +17,8 @@ internal static class PrefKey
         Bindings = "bindings", HistoryContextDays = "historyContextDays",
         RateLimitEnabled = "rateLimitEnabled", RateLimitPerMinute = "rateLimitPerMinute", DiscreetVisibility = "discreetVisibility",
         SilentEnabled = "silentEnabled", SilentQuestion = "silentQuestion", SilentDelivery = "silentDelivery",
-        SilentTypingSpeed = "silentTypingSpeed";
+        SilentTypingSpeed = "silentTypingSpeed",
+        RateLimitPeriod = "rateLimitPeriod", RateLimitUnit = "rateLimitUnit", RateLimitMinGap = "rateLimitMinGap";
 }
 
 internal enum ModelChoice { Opus, Sonnet, Haiku }
@@ -130,6 +131,9 @@ internal static class Prefs
         [PrefKey.HistoryContextDays] = 5,
         [PrefKey.RateLimitEnabled] = false,
         [PrefKey.RateLimitPerMinute] = 10,
+        [PrefKey.RateLimitPeriod] = 1,
+        [PrefKey.RateLimitUnit] = 1,
+        [PrefKey.RateLimitMinGap] = 0,
         [PrefKey.DiscreetVisibility] = 2,
         [PrefKey.SilentEnabled] = false,
         [PrefKey.SilentQuestion] = "",
@@ -234,10 +238,30 @@ internal static class Prefs
 
     /// Limite d'appels à l'API par minute (désactivée par défaut).
     public static bool RateLimitEnabled => GetBool(PrefKey.RateLimitEnabled);
-    public static int RateLimitPerMinute
+    /// Nombre d'appels autorisés par période (clé historique « rateLimitPerMinute »).
+    public static int RateLimitCount
     {
-        get => Math.Clamp(GetInt(PrefKey.RateLimitPerMinute), 1, 600);
-        set => Set(PrefKey.RateLimitPerMinute, Math.Clamp(value, 1, 600));
+        get => Math.Clamp(GetInt(PrefKey.RateLimitPerMinute), 1, 10_000);
+        set => Set(PrefKey.RateLimitPerMinute, Math.Clamp(value, 1, 10_000));
+    }
+    public static int RateLimitPeriod
+    {
+        get => Math.Clamp(GetInt(PrefKey.RateLimitPeriod), 1, 999);
+        set => Set(PrefKey.RateLimitPeriod, Math.Clamp(value, 1, 999));
+    }
+    /// 0 secondes, 1 minutes, 2 heures.
+    public static int RateLimitUnit
+    {
+        get => Math.Clamp(GetInt(PrefKey.RateLimitUnit), 0, 2);
+        set => Set(PrefKey.RateLimitUnit, Math.Clamp(value, 0, 2));
+    }
+    /// Durée de la période, en secondes.
+    public static double RateLimitWindow => RateLimitPeriod * (RateLimitUnit switch { 0 => 1, 1 => 60, _ => 3600 });
+    /// Écart minimal entre deux appels, en secondes (0 = aucun).
+    public static int RateLimitMinGap
+    {
+        get => Math.Clamp(GetInt(PrefKey.RateLimitMinGap), 0, 3600);
+        set => Set(PrefKey.RateLimitMinGap, Math.Clamp(value, 0, 3600));
     }
     /// Nombre de jours d'historique que Claude peut relire ou reprendre (0 = jamais).
     public static int HistoryContextDays

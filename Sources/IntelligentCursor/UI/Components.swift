@@ -161,8 +161,8 @@ struct GlassModifier<S: Shape>: ViewModifier {
     private func halo(_ content: Content) -> some View {
         let c: Color = scheme == .dark ? .black : .white
         return content
-            .shadow(color: c.opacity(0.85), radius: 1.2)
-            .shadow(color: c.opacity(0.55), radius: 4)
+            .shadow(color: c.opacity(0.6), radius: 1)
+            .shadow(color: c.opacity(0.25), radius: 2.5)
     }
 }
 

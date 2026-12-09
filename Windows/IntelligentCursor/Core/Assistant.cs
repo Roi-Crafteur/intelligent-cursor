@@ -72,7 +72,7 @@ internal sealed class Assistant
         RateLimiter.OnWait = s => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
         {
             if (State.Phase != Phase.Thinking && !State.IsStreaming && !State.AgentRunning) return;
-            State.Activity = s is int n ? $"Limite d'appels atteinte · reprise dans {n} s…" : null;
+            State.Activity = s is int n ? $"Limite d'appels atteinte · reprise dans {RateLimiter.Format(n)}…" : null;
         });
         speech.OnPartial = t => State.Transcript = t;
         speech.OnLevel = l => State.PushLevel(l);

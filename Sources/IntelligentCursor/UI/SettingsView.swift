@@ -274,9 +274,24 @@ private struct IntelligenceSettings: View {
     @AppStorage(PrefKey.humanize) private var humanize = false
     @AppStorage(Provider.prefKey) private var providerID = Provider.anthropic.rawValue
     @AppStorage(PrefKey.rateLimitEnabled) private var rateLimit = false
-    @AppStorage(PrefKey.rateLimitPerMinute) private var perMinute = 10
+    @AppStorage(PrefKey.rateLimitPerMinute) private var rateCount = 10
+    @AppStorage(PrefKey.rateLimitPeriod) private var ratePeriod = 1
+    @AppStorage(PrefKey.rateLimitUnit) private var rateUnit = RateUnit.minute.rawValue
+    @AppStorage(PrefKey.rateLimitMinGap) private var rateGap = 0
 
     private var provider: Provider { Provider(rawValue: providerID) ?? .anthropic }
+
+    private static let ratePresets: [(title: String, count: Int, period: Int, unit: RateUnit, gap: Int)] = [
+        ("Prudent", 5, 1, .minute, 3), ("Normal", 20, 1, .minute, 0), ("Large", 200, 1, .hour, 0),
+    ]
+
+    private var rateSummary: String {
+        let unit = RateUnit(rawValue: rateUnit) ?? .minute
+        let period = ratePeriod == 1 ? "par \(unit.label(1))" : "toutes les \(ratePeriod) \(unit.label(ratePeriod))"
+        var s = "\(rateCount) appel\(rateCount > 1 ? "s" : "") \(period)"
+        if rateGap > 0 { s += ", au moins \(rateGap) s entre deux" }
+        return s + "."
+    }
 
     var body: some View {
         Form {
@@ -313,11 +328,45 @@ private struct IntelligenceSettings: View {
             Section {
                 Toggle("Limiter les appels à l'API", isOn: $rateLimit)
                 if rateLimit {
-                    Stepper(value: $perMinute, in: 1...120) {
-                        HStack {
-                            Text("Appels par minute au maximum")
-                            Spacer()
-                            Text("\(perMinute)").foregroundStyle(.secondary).monospacedDigit()
+                    HStack {
+                        Text("Au maximum")
+                        Spacer()
+                        TextField("", value: $rateCount, format: .number)
+                            .frame(width: 60).multilineTextAlignment(.trailing)
+                            .onChange(of: rateCount) { _, v in if v < 1 || v > 10_000 { rateCount = min(max(v, 1), 10_000) } }
+                        Stepper("", value: $rateCount, in: 1...10_000).labelsHidden()
+                        Text(rateCount > 1 ? "appels" : "appel")
+                    }
+                    HStack {
+                        Text("Par période de")
+                        Spacer()
+                        TextField("", value: $ratePeriod, format: .number)
+                            .frame(width: 50).multilineTextAlignment(.trailing)
+                            .onChange(of: ratePeriod) { _, v in if v < 1 || v > 999 { ratePeriod = min(max(v, 1), 999) } }
+                        Stepper("", value: $ratePeriod, in: 1...999).labelsHidden()
+                        Picker("", selection: $rateUnit) {
+                            ForEach(RateUnit.allCases) { Text($0.label(ratePeriod)).tag($0.rawValue) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 110)
+                    }
+                    HStack {
+                        Text("Écart minimal entre deux appels")
+                        Spacer()
+                        TextField("", value: $rateGap, format: .number)
+                            .frame(width: 50).multilineTextAlignment(.trailing)
+                            .onChange(of: rateGap) { _, v in if v < 0 || v > 3600 { rateGap = min(max(v, 0), 3600) } }
+                        Stepper("", value: $rateGap, in: 0...3600).labelsHidden()
+                        Text("s")
+                    }
+                    Text(rateSummary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("Préréglages :").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        ForEach(Self.ratePresets, id: \.title) { p in
+                            Button(p.title) { rateCount = p.count; ratePeriod = p.period; rateUnit = p.unit.rawValue; rateGap = p.gap }
+                                .controlSize(.small)
                         }
                     }
                 }

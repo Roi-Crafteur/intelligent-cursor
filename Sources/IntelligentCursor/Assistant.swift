@@ -64,7 +64,7 @@ final class Assistant {
         // Limite d'appels atteinte : la bulle affiche l'attente.
         RateLimiter.onWait = { [weak self] s in
             guard let self, self.state.phase == .thinking || self.state.isStreaming || self.state.agentRunning else { return }
-            self.state.activity = s.map { "Limite d'appels atteinte · reprise dans \($0) s…" }
+            self.state.activity = s.map { "Limite d'appels atteinte · reprise dans \(RateLimiter.format($0))…" }
         }
         speech.onPartial = { [weak self] t in self?.state.transcript = t }
         speech.onLevel = { [weak self] l in self?.state.push(level: l) }

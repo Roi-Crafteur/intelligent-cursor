@@ -273,18 +273,48 @@ internal sealed class SettingsWindow : Window
 
         // Style
         // Limite d'appels
-        int[] rates = [2, 5, 10, 15, 20, 30, 60, 120];
-        int rate = Prefs.RateLimitPerMinute;
-        if (!rates.Contains(rate)) rates = rates.Append(rate).Order().ToArray();
-        var ratePicker = Form.Picker(rates.Select(r => (r.ToString(), $"{r} par minute")), rate.ToString(),
-            v => Prefs.RateLimitPerMinute = int.TryParse(v, out var r) ? r : 10);
-        var rateRow = Form.Row(Theme.Text("Appels au maximum", 13), ratePicker);
-        void SyncRate() => rateRow.Visibility = Prefs.RateLimitEnabled ? Visibility.Visible : Visibility.Collapsed;
+        string[] unitNames = ["secondes", "minutes", "heures"];
+        var rateSummary = Theme.Text("", 11.5, brush: Theme.SecondaryBrush, wrap: true);
+        void SyncSummary()
+        {
+            int c = Prefs.RateLimitCount, p = Prefs.RateLimitPeriod, g = Prefs.RateLimitMinGap;
+            string unit = unitNames[Prefs.RateLimitUnit];
+            string per = p == 1 ? "par " + unit.TrimEnd('s') : $"toutes les {p} {unit}";
+            rateSummary.Text = $"{c} appel{(c > 1 ? "s" : "")} {per}" + (g > 0 ? $", au moins {g} s entre deux." : ".");
+        }
+        var countBox = Form.NumberBox(Prefs.RateLimitCount, 1, 10_000, n => { Prefs.RateLimitCount = n; SyncSummary(); });
+        var periodBox = Form.NumberBox(Prefs.RateLimitPeriod, 1, 999, n => { Prefs.RateLimitPeriod = n; SyncSummary(); }, 52);
+        var unitPicker = Form.Picker([("0", "secondes"), ("1", "minutes"), ("2", "heures")], Prefs.RateLimitUnit.ToString(),
+            v => { Prefs.RateLimitUnit = int.TryParse(v, out var u) ? u : 1; SyncSummary(); });
+        unitPicker.MinWidth = 120;
+        var gapBox = Form.NumberBox(Prefs.RateLimitMinGap, 0, 3600, n => { Prefs.RateLimitMinGap = n; SyncSummary(); }, 52);
+        var presetRow = new WrapPanel();
+        presetRow.Children.Add(Theme.Text("Préréglages :", 11.5, brush: Theme.SecondaryBrush));
+        foreach (var (title, c, p, u, g) in new[] { ("Prudent", 5, 1, 1, 3), ("Normal", 20, 1, 1, 0), ("Large", 200, 1, 2, 0) })
+        {
+            var link = Form.Link(title, () =>
+            {
+                countBox.Text = c.ToString(); periodBox.Text = p.ToString(); gapBox.Text = g.ToString();
+                Prefs.RateLimitCount = c; Prefs.RateLimitPeriod = p; Prefs.RateLimitMinGap = g;
+                Prefs.RateLimitUnit = u;
+                unitPicker.SelectedIndex = u;
+                SyncSummary();
+            }, 11.5);
+            link.Margin = new Thickness(10, 0, 0, 0);
+            presetRow.Children.Add(link);
+        }
+        SyncSummary();
+        var rateRows = Theme.Column(10,
+            Form.Row(Theme.Text("Au maximum", 13), Theme.Row(8, countBox, Theme.Text("appels", 13))),
+            Form.Row(Theme.Text("Par période de", 13), Theme.Row(8, periodBox, unitPicker)),
+            Form.Row(Theme.Text("Écart minimal entre deux appels", 13), Theme.Row(8, gapBox, Theme.Text("s", 13))),
+            rateSummary, presetRow);
+        void SyncRate() => rateRows.Visibility = Prefs.RateLimitEnabled ? Visibility.Visible : Visibility.Collapsed;
         SyncRate();
         col.Children.Add(Form.Section("Limite d'appels",
             "Désactivée par défaut. Au-delà de la limite, la demande suivante attend qu'une place se libère au lieu d'échouer. Compte tout : questions, recherches, chaque étape de l'agent et les tâches en arrière-plan.",
             Form.Toggle("Limiter les appels à l'API", PrefKey.RateLimitEnabled, changed: _ => SyncRate()),
-            rateRow));
+            rateRows));
 
         col.Children.Add(Form.Section("Style des réponses",
             "Aussi accessible avec le bouton « crayon » de la barre, le menu de l'icône, et l'action rapide « Humaniser » pour réécrire un texte sélectionné.",

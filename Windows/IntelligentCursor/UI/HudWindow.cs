@@ -60,10 +60,11 @@ internal sealed class HudWindow : Window
     private static readonly Brush NormalStroke = Theme.GlassStroke;
     private static readonly Brush DiscreetStroke = Theme.Frozen(Theme.Dark ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x1F, 0x00, 0x00, 0x00));
     private static readonly Brush FaintStroke = Theme.Frozen(Theme.Dark ? Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x10, 0x00, 0x00, 0x00));
-    /// Mode discret invisible : pas de panneau, un halo de la couleur opposée garde le texte lisible.
+    /// Mode discret invisible : pas de panneau, juste un liseré très fin de la couleur opposée sous les lettres
+    /// (comme un sous-titre), pour rester lisible sur un fond de même couleur sans faire de tache autour du texte.
     private static readonly System.Windows.Media.Effects.DropShadowEffect Halo = new()
     {
-        Color = Theme.Dark ? Colors.Black : Colors.White, BlurRadius = 7, ShadowDepth = 0, Opacity = 0.95,
+        Color = Theme.Dark ? Colors.Black : Colors.White, BlurRadius = 2.5, ShadowDepth = 0, Opacity = 0.45,
         RenderingBias = System.Windows.Media.Effects.RenderingBias.Quality,
     };
     private int appliedLevel = int.MinValue;
@@ -981,8 +982,10 @@ internal sealed class HudWindow : Window
         finalText.FontSize = discreet ? 13 : 15;
         finalBox.Padding = discreet ? new Thickness(9, 7, 9, 7) : new Thickness(12, 10, 12, 10);
         finalBox.CornerRadius = new CornerRadius(discreet ? 9 : 12);
-        finalBox.Background = discreet ? Theme.Fill(copied ? 0.1 : 0.04) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, copied ? 0.16 : 0.08));
-        finalBox.BorderBrush = discreet ? Theme.Fill(0.1) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.35));
+        // Invisible : pas même un encadré autour de la réponse pure.
+        bool bare = discreet && Prefs.DiscreetVisibility == 0;
+        finalBox.Background = bare ? Brushes.Transparent : discreet ? Theme.Fill(copied ? 0.1 : 0.04) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, copied ? 0.16 : 0.08));
+        finalBox.BorderBrush = bare ? Brushes.Transparent : discreet ? Theme.Fill(0.1) : Theme.Frozen(Theme.WithAlpha(Theme.Accent, 0.35));
         Vis(finalCopy, !s.IsStreaming);
         finalCopyGlyph.Text = copied ? Icons.Check : Icons.Copy;
         var copyColor = copied ? Theme.Frozen(Theme.Green) : Theme.AccentBrush;

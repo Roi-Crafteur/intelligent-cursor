@@ -27,7 +27,10 @@ enum PrefKey {
     static let bindings = "bindings"
     static let historyContextDays = "historyContextDays"
     static let rateLimitEnabled = "rateLimitEnabled"
-    static let rateLimitPerMinute = "rateLimitPerMinute"
+    static let rateLimitPerMinute = "rateLimitPerMinute"     // nombre d'appels autorisés par période
+    static let rateLimitPeriod = "rateLimitPeriod"
+    static let rateLimitUnit = "rateLimitUnit"
+    static let rateLimitMinGap = "rateLimitMinGap"
     static let discreetVisibility = "discreetVisibility"
     static let silentEnabled = "silentEnabled"
     static let silentQuestion = "silentQuestion"
@@ -53,6 +56,20 @@ enum SilentDelivery: Int, CaseIterable, Identifiable {
         case .typeOnClick: return "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe."
         case .copy: return "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint."
         case .agent: return "L'agent fait lui-même ce que demande l'écran (écrire, cocher, sélectionner), sans validation et sans rien envoyer à la fin. Fonctionne avec Claude. Échap l'arrête."
+        }
+    }
+}
+
+/// Unité de la période de la limite d'appels.
+enum RateUnit: Int, CaseIterable, Identifiable {
+    case second = 0, minute, hour
+    var id: Int { rawValue }
+    var seconds: TimeInterval { [1, 60, 3600][rawValue] }
+    func label(_ n: Int) -> String {
+        switch self {
+        case .second: return n > 1 ? "secondes" : "seconde"
+        case .minute: return n > 1 ? "minutes" : "minute"
+        case .hour: return n > 1 ? "heures" : "heure"
         }
     }
 }
@@ -151,6 +168,9 @@ enum Prefs {
             PrefKey.historyContextDays: 5,
             PrefKey.rateLimitEnabled: false,
             PrefKey.rateLimitPerMinute: 10,
+            PrefKey.rateLimitPeriod: 1,
+            PrefKey.rateLimitUnit: RateUnit.minute.rawValue,
+            PrefKey.rateLimitMinGap: 0,
             PrefKey.discreetVisibility: DiscreetVisibility.semiVisible.rawValue,
             PrefKey.silentEnabled: false,
             PrefKey.silentQuestion: "",
@@ -214,7 +234,14 @@ enum Prefs {
     static var silentTypingSpeed: TypingSpeed { TypingSpeed(rawValue: d.integer(forKey: PrefKey.silentTypingSpeed)) ?? .normal }
     /// Limite d'appels à l'API par minute (désactivée par défaut).
     static var rateLimitEnabled: Bool { d.bool(forKey: PrefKey.rateLimitEnabled) }
-    static var rateLimitPerMinute: Int { max(1, min(d.integer(forKey: PrefKey.rateLimitPerMinute), 600)) }
+    /// Nombre d'appels autorisés par période.
+    static var rateLimitCount: Int { max(1, min(d.integer(forKey: PrefKey.rateLimitPerMinute), 10_000)) }
+    static var rateLimitPeriod: Int { max(1, min(d.integer(forKey: PrefKey.rateLimitPeriod), 999)) }
+    static var rateLimitUnit: RateUnit { RateUnit(rawValue: d.integer(forKey: PrefKey.rateLimitUnit)) ?? .minute }
+    /// Durée de la période, en secondes.
+    static var rateLimitWindow: TimeInterval { TimeInterval(rateLimitPeriod) * rateLimitUnit.seconds }
+    /// Écart minimal entre deux appels, en secondes (0 = aucun).
+    static var rateLimitMinGap: Int { max(0, min(d.integer(forKey: PrefKey.rateLimitMinGap), 3600)) }
     /// false = l'agent agit automatiquement, sans demander.
     static var agentConfirm: Bool {
         get { d.bool(forKey: PrefKey.agentConfirm) }

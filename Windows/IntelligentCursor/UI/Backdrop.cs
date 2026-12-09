@@ -21,8 +21,10 @@ internal static class Backdrop
     /// Capture (thread quelconque) la zone `r` de l'écran, en pixels physiques. null en cas d'échec.
     public static BitmapSource? Capture(Native.RECT r, bool dark, int level)
     {
-        // Taille d'un échantillon en pixels physiques (plus grand = plus flou, plus rapide).
-        int cell = Frosted(level) ? 8 : level == 2 ? 5 : 4;
+        // Taille d'un échantillon en pixels physiques (plus grand = plus flou, plus rapide). Flou fort à tous les
+        // niveaux : le verre ne garde que les couleurs du dessous, jamais une copie nette (et décalée) de la page,
+        // qui ferait des « doubles » du texte dès que la page défile ou que la bulle bouge.
+        int cell = Frosted(level) ? 8 : 7;
         int w = Math.Max(1, r.Width / cell), h = Math.Max(1, r.Height / cell);
         if (r.Width <= 0 || r.Height <= 0) return null;
         byte[] px;
@@ -63,10 +65,12 @@ internal static class Backdrop
         }
 
         // Flou (passes de moyenne glissante ≈ flou gaussien), puis teinte.
-        for (int pass = 0; pass < (Frosted(level) ? 3 : 1); pass++) BoxBlur(px, w, h, stride, 1);
-        if (Frosted(level)) Tint(px, w, h, stride, dark, minVeil: 0.28, saturation: 1.25, alpha: 0xF4);
-        else if (level == 2) Tint(px, w, h, stride, dark, minVeil: 0.10, saturation: 1.1, alpha: 0xE8);
-        else Tint(px, w, h, stride, dark, minVeil: 0, saturation: 1.0, alpha: 0xB0);
+        for (int pass = 0; pass < 3; pass++) BoxBlur(px, w, h, stride, 1);
+        // Visible : verre dépoli. Semi-visible : verre clair, la couleur du dessous passe presque entière.
+        // Semi-invisible : simple voile, très transparent, à peine assombri (ou éclairci) pour le texte.
+        if (Frosted(level)) Tint(px, w, h, stride, dark, minVeil: 0.28, maxVeil: 0.9, saturation: 1.25, alpha: 0xF4);
+        else if (level == 2) Tint(px, w, h, stride, dark, minVeil: 0.06, maxVeil: 0.5, saturation: 1.15, alpha: 0xB8);
+        else Tint(px, w, h, stride, dark, minVeil: 0, maxVeil: 0.35, saturation: 1.0, alpha: 0x58);
 
         var src = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, stride);
         src.Freeze();
@@ -92,7 +96,7 @@ internal static class Backdrop
     public static System.Windows.Media.Brush Fallback(bool dark, int level)
     {
         if (level == 0) return System.Windows.Media.Brushes.Transparent;   // reste cliquable
-        byte a = Frosted(level) ? (byte)0xB8 : level == 2 ? (byte)0x99 : (byte)0x55;
+        byte a = Frosted(level) ? (byte)0xB8 : level == 2 ? (byte)0x70 : (byte)0x30;
         return Theme.Frozen(dark ? System.Windows.Media.Color.FromArgb(a, 0x22, 0x22, 0x28)
                                  : System.Windows.Media.Color.FromArgb((byte)Math.Min(255, a + 12), 0xF6, 0xF6, 0xF8));
     }
@@ -132,7 +136,7 @@ internal static class Backdrop
 
     /// Couleurs un peu ravivées, puis voile vers la teinte du thème juste assez pour que le texte reste lisible :
     /// un fond déjà sombre (thème sombre) ou clair (thème clair) garde presque toute sa couleur.
-    private static void Tint(byte[] px, int w, int h, int stride, bool dark, double minVeil, double saturation, byte alpha)
+    private static void Tint(byte[] px, int w, int h, int stride, bool dark, double minVeil, double maxVeil, double saturation, byte alpha)
     {
         double baseC = dark ? 0.12 : 0.97;           // teinte du voile
         double limit = dark ? 0.40 : 0.66;           // luminance max (sombre) / min (clair) sous le texte
@@ -146,7 +150,7 @@ internal static class Backdrop
                 double t = dark
                     ? (l > limit ? (l - limit) / Math.Max(0.01, l - baseC) : 0)
                     : (l < limit ? (limit - l) / Math.Max(0.01, baseC - l) : 0);
-                t = Math.Clamp(Math.Max(t, minVeil), 0, 0.9);
+                t = Math.Clamp(Math.Max(t, minVeil), 0, maxVeil);
                 px[i] = To8(b + (baseC - b) * t);
                 px[i + 1] = To8(g + (baseC - g) * t);
                 px[i + 2] = To8(r + (baseC - r) * t);
