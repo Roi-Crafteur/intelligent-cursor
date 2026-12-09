@@ -544,6 +544,9 @@ internal sealed class HudWindow : Window
 
     private void Setup()
     {
+        // Mode discret : aucune info-bulle (celle qui surgit après un moment, « Entrée pour envoyer… /bg… »,
+        // trahirait l'app aux yeux des autres). Annulée ici pour tous les éléments de la bulle.
+        AddHandler(ToolTipOpeningEvent, new ToolTipEventHandler((_, e) => { if (state.Discreet) e.Handled = true; }), true);
         hwnd = new WindowInteropHelper(this).Handle;
         Native.SetExStyle(hwnd, Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE | Native.WS_EX_TRANSPARENT, Native.WS_EX_APPWINDOW);
         transparent = true;

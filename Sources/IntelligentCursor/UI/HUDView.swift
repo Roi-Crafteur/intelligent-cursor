@@ -184,7 +184,7 @@ struct ListeningPill: View {
                 Image(systemName: "cursorarrow.click.2")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Palette.accent)
-                    .help("Mode Agent : je ferai la tâche moi-même")
+                    .tip("Mode Agent : je ferai la tâche moi-même")
             }
         }
         .padding(.horizontal, state.discreet ? 10 : 14)
@@ -250,7 +250,7 @@ struct ChatBar: View {
                         return .handled
                     }
                     .onSubmit(send)
-                    .help("↩ pour envoyer · ⇧↩ pour aller à la ligne · /bg tâche pour la faire en arrière-plan")
+                    .tip("↩ pour envoyer · ⇧↩ pour aller à la ligne · /bg tâche pour la faire en arrière-plan")
             } else {
                 Text(state.question)
                     .font(.system(size: m.font))
@@ -269,7 +269,7 @@ struct ChatBar: View {
                 Image(systemName: "eye.slash")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.tertiary)
-                    .help("Mode privé : rien n'est enregistré")
+                    .tip("Mode privé : rien n'est enregistré")
             }
             if state.canType {
                 if !state.discreet && !state.agentPaused { attachButton }
@@ -292,7 +292,7 @@ struct ChatBar: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help("Joindre des fichiers ou un dossier (ou glisse-les sur la bulle)")
+        .tip("Joindre des fichiers ou un dossier (ou glisse-les sur la bulle)")
     }
 
     private var humanizeToggle: some View {
@@ -305,7 +305,7 @@ struct ChatBar: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(state.humanize ? "Humanize activé : réponses courtes et naturelles, écrites comme par quelqu'un"
+        .tip(state.humanize ? "Humanize activé : réponses courtes et naturelles, écrites comme par quelqu'un"
                              : "Activer Humanize (réponses courtes, naturelles, un peu approximatives)")
     }
 
@@ -319,7 +319,7 @@ struct ChatBar: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(state.agentArmed ? "Mode Agent activé : je ferai la tâche avec ta souris et ton clavier"
+        .tip(state.agentArmed ? "Mode Agent activé : je ferai la tâche avec ta souris et ton clavier"
                                : "Activer le mode Agent")
     }
 
@@ -475,7 +475,7 @@ struct AnswerCard: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(Capsule().fill(Palette.accent.opacity(0.14)))
-                        .help("Mode automatique : l'agent agit sans demander. " + (Command.closeBubble.shortcutLabel.map { "\($0) pour l'arrêter." } ?? ""))
+                        .tip("Mode automatique : l'agent agit sans demander. " + (Command.closeBubble.shortcutLabel.map { "\($0) pour l'arrêter." } ?? ""))
                 }
                 Spacer()
                 if state.agentRunning || state.agentCanResume {
@@ -483,7 +483,7 @@ struct AnswerCard: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(Palette.accent)
-                        .help((state.agentPaused ? "Reprendre la tâche" : state.agentRunning ? "Mettre en pause : tu reprends la main"
+                        .tip((state.agentPaused ? "Reprendre la tâche" : state.agentRunning ? "Mettre en pause : tu reprends la main"
                                : "Relancer l'agent avec toute la conversation") + (Command.pauseAgent.shortcutLabel.map { " (\($0))" } ?? ""))
                 }
                 if state.agentRunning {
@@ -491,7 +491,7 @@ struct AnswerCard: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.red)
-                        .help(Command.stopAgent.helpText + " — la conversation est gardée pour le relancer")
+                        .tip(Command.stopAgent.helpText + " — la conversation est gardée pour le relancer")
                 }
             }
             if !state.discreet {
@@ -526,7 +526,7 @@ struct AnswerCard: View {
                 Text("· ⌥ pour cliquer")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                    .help("La bulle laisse passer la souris : maintiens ⌥ pour cliquer dessus.")
+                    .tip("La bulle laisse passer la souris : maintiens ⌥ pour cliquer dessus.")
             }
             Spacer()
             if state.phase == .answering && !state.isAgentTask {
@@ -555,7 +555,7 @@ struct ApprovalBar: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(8) // une commande à approuver doit rester lisible
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(text)
+                    .tip(text)
             }
             HStack(spacing: 8) {
                 Button("Arrêter") { actions.approve(.stop) }
@@ -570,7 +570,7 @@ struct ApprovalBar: View {
                 .menuStyle(.button)
                 .controlSize(.small)
                 .fixedSize()
-                .help("Clic : pour cette tâche · Flèche : toujours, sans plus jamais demander")
+                .tip("Clic : pour cette tâche · Flèche : toujours, sans plus jamais demander")
                 Button(Command.approveAction.shortcutLabel.map { "Autoriser  \($0)" } ?? "Autoriser") { actions.approve(.allow) }
                     .controlSize(.small)
                     .buttonStyle(.borderedProminent)
@@ -613,7 +613,7 @@ struct FinalAnswerField: View {
                     .background(Capsule().fill((pulse ? Color.green : Palette.accent).opacity(0.13)))
                 }
                 .buttonStyle(.plain)
-                .help(Command.copyAnswer.helpText)
+                .tip(Command.copyAnswer.helpText)
             }
         }
         .padding(.horizontal, discreet ? 9 : 12)
@@ -650,7 +650,7 @@ struct QuickActionsRow: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .glass(Capsule(), shadow: false)
-                .help("Texte sélectionné : il sera joint à ta question.")
+                .tip("Texte sélectionné : il sera joint à ta question.")
             }
             HStack(spacing: 6) {
                 ForEach(QuickAction.allCases) { a in
@@ -663,7 +663,7 @@ struct QuickActionsRow: View {
                     }
                     .buttonStyle(.plain)
                     .glass(Capsule(), shadow: false)
-                    .help(state.selection != nil ? "\(a.title) la sélection" : "\(a.title) ce qui est sous le curseur")
+                    .tip(state.selection != nil ? "\(a.title) la sélection" : "\(a.title) ce qui est sous le curseur")
                 }
             }
         }
@@ -708,13 +708,13 @@ struct AttachmentChips: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Retirer")
+            .tip("Retirer")
         }
         .padding(.leading, 10)
         .padding(.trailing, 9)
         .padding(.vertical, 5)
         .fixedSize()
         .glass(Capsule())
-        .help(a.url.path)
+        .tip(a.url.path)
     }
 }

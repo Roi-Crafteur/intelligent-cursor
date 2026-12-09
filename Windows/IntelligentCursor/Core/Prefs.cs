@@ -17,14 +17,15 @@ internal static class PrefKey
         Bindings = "bindings", HistoryContextDays = "historyContextDays",
         RateLimitEnabled = "rateLimitEnabled", RateLimitPerMinute = "rateLimitPerMinute", DiscreetVisibility = "discreetVisibility",
         SilentEnabled = "silentEnabled", SilentQuestion = "silentQuestion", SilentDelivery = "silentDelivery",
-        SilentTypingSpeed = "silentTypingSpeed",
+        SilentTypingSpeed = "silentTypingSpeed", SilentHighlightStyle = "silentHighlightStyle",
+        SilentNoteFont = "silentNoteFont", SilentNoteStrength = "silentNoteStrength",
         RateLimitPeriod = "rateLimitPeriod", RateLimitUnit = "rateLimitUnit", RateLimitMinGap = "rateLimitMinGap";
 }
 
 internal enum ModelChoice { Opus, Sonnet, Haiku }
 
 /// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
-internal enum SilentDelivery { Hover, TypeOnClick, Copy, Agent, Highlight }
+internal enum SilentDelivery { Hover, TypeOnClick, Copy, Agent, Highlight, Annotate }
 
 /// Vitesse de frappe « humaine » de la question silencieuse.
 internal enum TypingSpeed { Slow, Normal, Fast }
@@ -35,6 +36,7 @@ internal static class SilentDeliveryExt
     {
         SilentDelivery.Hover => "Survol",
         SilentDelivery.Highlight => "Surbrillance",
+        SilentDelivery.Annotate => "Écrire à l'écran",
         SilentDelivery.TypeOnClick => "Écrire au clic",
         SilentDelivery.Copy => "Copier",
         _ => "Agent auto",
@@ -43,6 +45,7 @@ internal static class SilentDeliveryExt
     public static string Detail(this SilentDelivery d) => d switch
     {
         SilentDelivery.Hover => "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier.",
+        SilentDelivery.Annotate => "Les réponses s'écrivent directement sur ton écran, lettre par lettre, à leur place : dans chaque case vide d'un tableau, chaque blanc, à côté de chaque question. Rien n'est tapé dans la page ; invisible des captures et partages d'écran. Échap efface tout (sinon au bout de 10 min).",
         SilentDelivery.Highlight => "La bonne réponse est très légèrement surlignée à l'écran (option, case, mot…). Le surlignage s'efface au premier clic, avec Échap ou au bout de 3 min. Si la réponse n'apparaît pas à l'écran, c'est le point au survol qui prend le relais.",
         SilentDelivery.TypeOnClick => "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe.",
         SilentDelivery.Copy => "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint.",
@@ -141,6 +144,9 @@ internal static class Prefs
         [PrefKey.SilentQuestion] = "",
         [PrefKey.SilentDelivery] = 0,
         [PrefKey.SilentTypingSpeed] = 1,
+        [PrefKey.SilentHighlightStyle] = 0,
+        [PrefKey.SilentNoteFont] = 0,
+        [PrefKey.SilentNoteStrength] = 1,
     };
 
     private static JsonObject Load()
@@ -235,7 +241,12 @@ internal static class Prefs
     public static bool SilentEnabled => GetBool(PrefKey.SilentEnabled);
     public const string SilentDefaultQuestion = "Réponds à la question visible à l'écran (sous ou près du curseur).";
     public static string SilentQuestion => GetString(PrefKey.SilentQuestion).Trim() is { Length: > 0 } q ? q : SilentDefaultQuestion;
-    public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 4);
+    public static SilentDelivery SilentDelivery => (SilentDelivery)Math.Clamp(GetInt(PrefKey.SilentDelivery), 0, 5);
+    /// Indicateur de la surbrillance : 0 voile, 1 soulignement, 2 point.
+    public static int SilentHighlightStyle => Math.Clamp(GetInt(PrefKey.SilentHighlightStyle), 0, 2);
+    /// Écrire à l'écran : écriture manuscrite ou normale ; intensité 0 pâle, 1 normale, 2 forte.
+    public static bool SilentNoteHandwritten => GetInt(PrefKey.SilentNoteFont) == 0;
+    public static int SilentNoteStrength => Math.Clamp(GetInt(PrefKey.SilentNoteStrength), 0, 2);
     public static TypingSpeed SilentTypingSpeed => (TypingSpeed)Math.Clamp(GetInt(PrefKey.SilentTypingSpeed), 0, 2);
 
     /// Limite d'appels à l'API par minute (désactivée par défaut).

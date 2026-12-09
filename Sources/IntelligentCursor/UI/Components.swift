@@ -206,7 +206,7 @@ struct IconButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .help(help)
+        .tip(help)
         .onHover { hover = $0 }
     }
 }
@@ -255,4 +255,19 @@ struct MarkdownText: View {
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
+}
+
+/// Info-bulle de la bulle, coupée en mode discret : une info-bulle système qui surgit après un moment
+/// (« ↩ pour envoyer… /bg… ») trahirait l'app aux yeux des autres.
+private struct TipModifier: ViewModifier {
+    var text: String
+    @Environment(\.discreetLevel) private var discreet
+
+    func body(content: Content) -> some View {
+        if discreet == nil { content.help(text) } else { content }
+    }
+}
+
+extension View {
+    func tip(_ text: String) -> some View { modifier(TipModifier(text: text)) }
 }

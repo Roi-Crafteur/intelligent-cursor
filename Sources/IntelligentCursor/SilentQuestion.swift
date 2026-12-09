@@ -32,6 +32,9 @@ final class SilentQuestion {
     /// Surbrillance : un panneau très léger par élément à surligner.
     private var highlights: [FloatingPanel] = []
     private var pendingBoxes: [CGRect] = []
+    /// Écrire à l'écran : zone (écran AppKit), texte et encre adaptée au fond.
+    private var pendingNotes: [(rect: CGRect, text: String, darkBackground: Bool)] = []
+    private static let notesLifetime: TimeInterval = 600
     private var fadeGeneration = 0
 
     private static let lifetime: TimeInterval = 180
@@ -101,6 +104,8 @@ final class SilentQuestion {
             return
         }
         // Surbrillance : le clic (sur l'option surlignée, en général) l'efface.
+        // Écrire à l'écran : les clics servent à remplir la page, ils n'effacent rien (Échap le fait).
+        if model.phase == .highlighted && delivery == .annotate { return }
         if model.phase == .highlighted {
             let gen = generation
             onMain(after: 0.35) { [weak self] in
@@ -120,7 +125,7 @@ final class SilentQuestion {
         let provider = Provider.current
         let text = context(question, frame: frame)
         let system = Self.systemPrompt(custom: Prefs.customInstructions, humanize: Prefs.humanize, typing: delivery == .typeOnClick,
-                                       boxes: delivery == .highlight)
+                                       boxes: delivery == .highlight, notes: delivery == .annotate)
         var raw = ""
         var modelName = ""
         do {
@@ -154,10 +159,16 @@ final class SilentQuestion {
         guard !Task.isCancelled, gen == generation else { return }
         let (boxes, rest) = Self.extractBoxes(raw)
         pendingBoxes = boxes.map { Self.screenRect($0, in: frame) }
-        raw = rest
+        let (notes, rest2) = Self.extractNotes(rest)
+        let pixels = notes.isEmpty ? nil : NSBitmapImageRep(data: frame.jpeg)
+        pendingNotes = notes.map { n in
+            (Self.screenRect(n.rect, in: frame).insetBy(dx: 3, dy: 2), n.text, Self.isDark(n.rect, in: pixels))
+        }
+        raw = rest2
         let (tagged, _) = Assistant.parse(raw)
         let (display, final) = Assistant.splitAnswer(tagged)
         answer = (final?.isEmpty == false ? final! : Assistant.plain(display)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if answer.isEmpty && !pendingNotes.isEmpty { answer = pendingNotes.map(\.text).joined(separator: "\n") }
         guard !answer.isEmpty else { fail(gen); return }
         record(question: question, answer: answer, model: modelName, kind: .question, screenshot: frame.jpeg)
         deliver()
@@ -187,6 +198,42 @@ final class SilentQuestion {
         return (Array(boxes.prefix(6)), rest)
     }
 
+    /// Annotations `<write>x1,y1,x2,y2|texte</write>` (pixels de la capture) retirées de la réponse.
+    static func extractNotes(_ raw: String) -> ([(rect: CGRect, text: String)], String) {
+        let n = #"\s*(-?[\d.]+)\s*"#
+        let pattern = "<write>" + n + "," + n + "," + n + "," + n + #"\|([\s\S]*?)</write>"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return ([], raw) }
+        let ns = raw as NSString
+        var notes: [(rect: CGRect, text: String)] = []
+        for m in re.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            let v = (1...4).compactMap { Double(ns.substring(with: m.range(at: $0))) }
+            let text = ns.substring(with: m.range(at: 5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard v.count == 4, !text.isEmpty else { continue }
+            let r = CGRect(x: min(v[0], v[2]), y: min(v[1], v[3]), width: abs(v[2] - v[0]), height: abs(v[3] - v[1]))
+            if r.width >= 4, r.height >= 4 { notes.append((r, text)) }
+        }
+        let rest = re.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        return (Array(notes.prefix(60)), rest)
+    }
+
+    /// Le fond de cette zone de la capture est-il sombre ? (pour choisir une encre lisible)
+    private static func isDark(_ r: CGRect, in rep: NSBitmapImageRep?) -> Bool {
+        guard let rep, rep.pixelsWide > 0 else { return false }
+        var sum = 0.0, n = 0.0
+        let steps = 6
+        for i in 0..<steps {
+            for j in 0..<steps {
+                let x = Int(r.minX + (r.width * (Double(i) + 0.5) / Double(steps)))
+                let y = Int(r.minY + (r.height * (Double(j) + 0.5) / Double(steps)))
+                guard x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh,
+                      let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                sum += 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+                n += 1
+            }
+        }
+        return n > 0 && sum / n < 0.45
+    }
+
     /// Rectangle de la capture (pixels, origine en haut à gauche) → rectangle écran AppKit, avec une petite marge.
     private static func screenRect(_ r: CGRect, in frame: CapturedFrame) -> CGRect {
         let a = frame.screenPoint(forImagePoint: CGPoint(x: r.minX, y: r.minY))
@@ -194,7 +241,7 @@ final class SilentQuestion {
         return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y)).insetBy(dx: -3, dy: -2)
     }
 
-    static func systemPrompt(custom: String, humanize: Bool, typing: Bool, boxes: Bool = false) -> String {
+    static func systemPrompt(custom: String, humanize: Bool, typing: Bool, boxes: Bool = false, notes: Bool = false) -> String {
         var s = """
         You see a screenshot of the user's screen. Answer their question about it.
         Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, \
@@ -218,6 +265,20 @@ final class SilentQuestion {
         }
         if humanize {
             s += "\nWrite like a person, naturally: no em dashes, no lists, no stock phrases."
+        }
+        if notes {
+            s += """
+
+            The answers will be written directly on the user's screen, over what you see, as if by hand. \
+            Find every place that needs an answer (each empty cell of a table, each blank, each field, each question \
+            without its answer) and output one tag per place: <write>x1,y1,x2,y2|answer</write>, where x1,y1,x2,y2 is \
+            the empty area where the answer must appear (the empty cell itself, the blank, or the free space right \
+            next to the question), in screenshot pixels, origin at the top left. Keep each answer as short as it can \
+            be (it must fit in its area). Fill every place you can, in reading order. \
+            If the screen asks for a long text (a script, code, a paragraph, an essay), output it entirely in ONE tag \
+            whose area is the free space where it should be written (it will grow downwards as needed), keeping its \
+            line breaks and indentation. Never cut or summarize it. Output only these tags.
+            """
         }
         let c = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         if !c.isEmpty { s += "\n\nUser's custom instructions:\n\(c)" }
@@ -250,21 +311,79 @@ final class SilentQuestion {
             setPhase(.highlighted)
             showHighlights(boxes)
             expire(after: Self.lifetime)
+        case .annotate:
+            let notes = pendingNotes
+            pendingNotes = []
+            guard !notes.isEmpty else { delivery = .hover; deliver(); return }
+            model.answer = answer
+            setPhase(.highlighted)
+            showNotes(notes)
+            expire(after: Self.notesLifetime)
         case .agent:
             break
         }
     }
 
+    /// Écrit les réponses sur l'écran, une à une, lettre par lettre (≈ 3 s au total quel que soit leur nombre).
+    private func showNotes(_ notes: [(rect: CGRect, text: String, darkBackground: Bool)]) {
+        removeHighlights(animated: false)
+        let total = notes.reduce(0) { $0 + $1.text.count }
+        let perChar = min(0.045, 3.0 / Double(max(total, 1)))
+        let handwritten = Prefs.silentNoteHandwritten
+        // Mode discret : un cran plus pâle.
+        let strength = max(0, Prefs.silentNoteStrength - (Prefs.discreet ? 1 : 0))
+        var delay = 0.0
+        for n in notes {
+            let p = FloatingPanel()
+            p.ignoresMouseEvents = true
+            p.level = .floating
+            let long = NoteView.isLong(n.text)
+            let width = long ? max(n.rect.width, 460) : max(n.rect.width, 30)
+            let view = NoteView(text: n.text, height: n.rect.height, handwritten: handwritten, strength: strength,
+                                darkBackground: n.darkBackground, delay: delay, perChar: perChar)
+            let host = NSHostingView(rootView: view.frame(width: width, alignment: .topLeading))
+            host.sizingOptions = []
+            p.contentView = host
+            var frame = CGRect(x: n.rect.minX, y: n.rect.minY, width: width, height: max(n.rect.height, 14))
+            if long {
+                // Texte long (script, paragraphe) : la zone s'agrandit vers le bas pour tout montrer, sans sortir de l'écran.
+                // Mesure à part : avec `sizingOptions = []`, `fittingSize` renvoie 0.
+                let h = ceil(NSHostingController(rootView: view.frame(width: width, alignment: .topLeading))
+                    .sizeThatFits(in: CGSize(width: width, height: 100_000)).height)
+                frame = CGRect(x: n.rect.minX, y: n.rect.maxY - h, width: width, height: h)
+                if let screen = NSScreen.screens.first(where: { $0.frame.contains(CGPoint(x: n.rect.midX, y: n.rect.midY)) }) {
+                    let f = screen.visibleFrame
+                    if frame.minY < f.minY { frame.origin.y = f.minY }
+                    if frame.maxX > f.maxX { frame.origin.x = max(f.minX, f.maxX - width) }
+                    frame.size.height = min(frame.height, f.height)
+                }
+            }
+            p.setFrame(frame, display: true)
+            p.orderFrontRegardless()
+            highlights.append(p)
+            delay += Double(n.text.count) * perChar + 0.08
+        }
+    }
+
     private func showHighlights(_ boxes: [CGRect]) {
         removeHighlights(animated: false)
+        let style = Prefs.silentHighlightStyle
+        let discreet = Prefs.discreet
         for r in boxes {
             let p = FloatingPanel()
             p.ignoresMouseEvents = true
             p.level = .floating
-            let host = NSHostingView(rootView: HighlightView())
+            let host = NSHostingView(rootView: HighlightView(style: style, discreet: discreet))
             host.sizingOptions = []
             p.contentView = host
-            p.setFrame(r, display: true)
+            // Chaque indicateur n'occupe que sa place : la zone de l'élément, un trait dessous, ou un point à gauche.
+            let frame: CGRect
+            switch style {
+            case .veil: frame = r
+            case .underline: frame = CGRect(x: r.minX + 2, y: r.minY, width: max(4, r.width - 4), height: 2)
+            case .dot: frame = CGRect(x: r.minX - 8, y: r.midY - 2.5, width: 5, height: 5)
+            }
+            p.setFrame(frame, display: true)
             p.alphaValue = 0
             p.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { $0.duration = 0.3; p.animator().alphaValue = 1 }
@@ -517,14 +636,87 @@ private struct SilentDotView: View {
     }
 }
 
-/// Surbrillance très légère, comme un coup de surligneur à peine visible.
-private struct HighlightView: View {
-    @Environment(\.colorScheme) private var scheme
+/// Réponse écrite sur l'écran, lettre par lettre, comme à la main. Encre bleue sur fond clair, bleu pâle sur fond
+/// sombre ; plus ou moins appuyée selon l'intensité choisie.
+private struct NoteView: View {
+    var text: String
+    var height: CGFloat
+    var handwritten: Bool
+    var strength: Int
+    var darkBackground: Bool
+    var delay: Double
+    var perChar: Double
+    @State private var shown = 0
+
+    /// Texte long ou sur plusieurs lignes : affiché en entier, la zone s'agrandit.
+    static func isLong(_ text: String) -> Bool { text.contains("\n") || text.count > 90 }
+    /// Code (lignes indentées, accolades…) : police à chasse fixe pour garder l'indentation.
+    static func isCode(_ text: String) -> Bool {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return lines.count > 1 && (lines.contains { $0.hasPrefix("  ") || $0.hasPrefix("\t") } || text.contains("{") || text.contains(";\n"))
+    }
+
     var body: some View {
-        let tint = Color(red: 1, green: 0.84, blue: 0.2)
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(tint.opacity(scheme == .dark ? 0.13 : 0.18))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).stroke(tint.opacity(0.32), lineWidth: 1))
+        let long = Self.isLong(text)
+        let size = long ? 13 : min(max(height * 0.62, 10), 24)
+        let ink = darkBackground ? Color(red: 0.62, green: 0.78, blue: 1) : Color(red: 0.08, green: 0.27, blue: 0.78)
+        let opacity = [0.38, 0.62, 0.88][strength]
+        let font: Font = Self.isCode(text) ? .system(size: 12.5, weight: .medium, design: .monospaced)
+            : handwritten ? .custom("Noteworthy-Bold", size: size * 1.05)
+            : .system(size: size, weight: .medium, design: .rounded)
+        // Le texte entier est mis en page dès le départ (invisible), puis révélé lettre par lettre par-dessus :
+        // la zone a tout de suite sa taille définitive.
+        let full = Text(text).font(font)
+        let revealed = Text(String(text.prefix(shown))).font(font).foregroundStyle(ink.opacity(opacity))
+        Group {
+            if long {
+                full.foregroundStyle(.clear)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .overlay(alignment: .topLeading) { revealed.fixedSize(horizontal: false, vertical: true) }
+                    .padding(.leading, 3)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            } else {
+                HStack(spacing: 0) {
+                    revealed
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.45)
+                        .padding(.leading, 3)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(delay))
+            // Long texte : plusieurs lettres à chaque pas (≈ 60 pas par seconde), ≈ 3 s au total.
+            let step = max(1, Int((0.016 / max(perChar, 0.0001)).rounded(.up)))
+            var i = step
+            while true {
+                shown = min(i, text.count)
+                if i >= text.count { break }
+                try? await Task.sleep(for: .seconds(perChar * Double(step)))
+                i += step
+            }
+        }
+    }
+}
+
+/// Indicateur très léger posé sur la bonne réponse : voile à peine teinté, trait fin ou point minuscule.
+/// Encore plus pâle en mode discret.
+private struct HighlightView: View {
+    var style: HighlightStyle
+    var discreet: Bool
+
+    var body: some View {
+        let tint = Color(red: 1, green: 0.8, blue: 0.15)
+        switch style {
+        case .veil:
+            RoundedRectangle(cornerRadius: 4, style: .continuous).fill(tint.opacity(discreet ? 0.06 : 0.1))
+        case .underline:
+            Capsule().fill(tint.opacity(discreet ? 0.4 : 0.6))
+        case .dot:
+            Circle().fill(tint.opacity(discreet ? 0.45 : 0.7))
+        }
     }
 }
 

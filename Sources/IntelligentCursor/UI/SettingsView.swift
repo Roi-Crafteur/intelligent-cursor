@@ -101,6 +101,9 @@ private struct GeneralSettings: View {
     @AppStorage(PrefKey.silentQuestion) private var silentQuestion = ""
     @AppStorage(PrefKey.silentDelivery) private var silentDelivery = SilentDelivery.hover.rawValue
     @AppStorage(PrefKey.silentTypingSpeed) private var silentSpeed = TypingSpeed.normal.rawValue
+    @AppStorage(PrefKey.silentHighlightStyle) private var highlightStyle = HighlightStyle.veil.rawValue
+    @AppStorage(PrefKey.silentNoteFont) private var noteFont = 0
+    @AppStorage(PrefKey.silentNoteStrength) private var noteStrength = 1
     @ObservedObject private var updater = Updater.shared
 
     var body: some View {
@@ -158,6 +161,33 @@ private struct GeneralSettings: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(silentDelivery == SilentDelivery.agent.rawValue ? Color.orange : .secondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if silentDelivery == SilentDelivery.highlight.rawValue {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Picker("Indicateur", selection: $highlightStyle) {
+                                    ForEach(HighlightStyle.allCases) { Text($0.label).tag($0.rawValue) }
+                                }
+                                .pickerStyle(.segmented)
+                                Text((HighlightStyle(rawValue: highlightStyle) ?? .veil).detail + " Plus pâle encore en mode discret.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if silentDelivery == SilentDelivery.annotate.rawValue {
+                            Picker("Écriture", selection: $noteFont) {
+                                Text("Manuscrite").tag(0)
+                                Text("Normale").tag(1)
+                            }
+                            .pickerStyle(.segmented)
+                            Picker("Intensité", selection: $noteStrength) {
+                                Text("Pâle").tag(0)
+                                Text("Normale").tag(1)
+                                Text("Forte").tag(2)
+                            }
+                            .pickerStyle(.segmented)
+                            Text("L'encre s'adapte au fond (bleu foncé sur fond clair, bleu pâle sur fond sombre). Un cran plus pâle en mode discret. Pour bien placer les réponses, préfère Sonnet ou Opus.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
                         if silentDelivery == SilentDelivery.typeOnClick.rawValue {
                             Picker("Vitesse de frappe", selection: $silentSpeed) {

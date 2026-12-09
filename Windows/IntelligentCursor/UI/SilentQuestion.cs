@@ -33,6 +33,10 @@ internal sealed class SilentQuestion
     /// Surbrillance : une fenêtre très légère par élément à surligner (pixels physiques).
     private readonly List<HighlightWindow> highlights = new();
     private List<Native.RECT> pendingBoxes = new();
+    /// Écrire à l'écran : zone (pixels physiques), texte et fond sombre ou non.
+    private readonly List<NoteWindow> notes = new();
+    private List<(Native.RECT Rect, string Text, bool Dark)> pendingNotes = new();
+    private const int NotesLifetimeMs = 600_000;
 
     private const int LifetimeMs = 180_000;
 
@@ -102,6 +106,8 @@ internal sealed class SilentQuestion
             return;
         }
         // Surbrillance : le clic (sur l'option surlignée, en général) l'efface.
+        // Écrire à l'écran : les clics servent à remplir la page, ils n'effacent rien (Échap le fait).
+        if (phase == Phase.Highlighted && delivery == SilentDelivery.Annotate) return;
         if (phase == Phase.Highlighted) { DismissSoon(); return; }
         if (phase == Phase.Armed && (DateTime.Now - armedAt).TotalMilliseconds > 300) StartTyping();
     }
@@ -122,7 +128,7 @@ internal sealed class SilentQuestion
         var provider = ProviderInfo.Current;
         var text = Context(question, frame);
         var system = SystemPrompt(Prefs.CustomInstructions, Prefs.Humanize, delivery == SilentDelivery.TypeOnClick,
-            delivery == SilentDelivery.Highlight);
+            delivery == SilentDelivery.Highlight, delivery == SilentDelivery.Annotate);
         string raw, modelName;
         if (provider == Provider.Anthropic)
         {
@@ -163,9 +169,13 @@ internal sealed class SilentQuestion
         if (ct.IsCancellationRequested || gen != generation) return;
         (var boxes, raw) = ExtractBoxes(raw);
         pendingBoxes = boxes.Select(b => ScreenRect(b, frame)).ToList();
+        (var found, raw) = ExtractNotes(raw);
+        var darkness = found.Count > 0 ? Darkness(frame.Jpeg, found.Select(n => n.Rect).ToList()) : [];
+        pendingNotes = found.Select((n, i) => (ScreenRect(n.Rect, frame, pad: false), n.Text, darkness.ElementAtOrDefault(i))).ToList();
         var (tagged, _) = Prompts.Parse(raw);
         var (body, final) = Prompts.SplitAnswer(tagged);
         answer = (string.IsNullOrEmpty(final) ? Prompts.Plain(body) : final).Trim();
+        if (answer.Length == 0 && pendingNotes.Count > 0) answer = string.Join("\n", pendingNotes.Select(n => n.Text));
         if (answer.Length == 0) { Fail(gen); return; }
         Record(question, answer, modelName, "question", frame.Jpeg);
         Deliver();
@@ -195,15 +205,61 @@ internal sealed class SilentQuestion
         return (boxes.Take(6).ToList(), re.Replace(raw, ""));
     }
 
-    /// Rectangle de la capture → rectangle écran (pixels physiques), avec une petite marge.
-    private static Native.RECT ScreenRect(System.Windows.Rect r, CapturedFrame frame)
+    /// Rectangle de la capture → rectangle écran (pixels physiques), avec une petite marge si `pad`.
+    private static Native.RECT ScreenRect(System.Windows.Rect r, CapturedFrame frame, bool pad = true)
     {
         var (x1, y1) = frame.ScreenPoint(r.Left, r.Top);
         var (x2, y2) = frame.ScreenPoint(r.Right, r.Bottom);
-        return new Native.RECT { Left = Math.Min(x1, x2) - 4, Top = Math.Min(y1, y2) - 3, Right = Math.Max(x1, x2) + 4, Bottom = Math.Max(y1, y2) + 3 };
+        int px = pad ? 4 : 0, py = pad ? 3 : 0;
+        return new Native.RECT { Left = Math.Min(x1, x2) - px, Top = Math.Min(y1, y2) - py, Right = Math.Max(x1, x2) + px, Bottom = Math.Max(y1, y2) + py };
     }
 
-    public static string SystemPrompt(string custom, bool humanize, bool typing, bool boxes = false)
+    /// Annotations `<write>x1,y1,x2,y2|texte</write>` (pixels de la capture) retirées de la réponse.
+    public static (List<(System.Windows.Rect Rect, string Text)> Notes, string Text) ExtractNotes(string raw)
+    {
+        const string n = @"\s*(-?[\d.]+)\s*";
+        var re = new System.Text.RegularExpressions.Regex("<write>" + n + "," + n + "," + n + "," + n + @"\|([\s\S]*?)</write>");
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var list = new List<(System.Windows.Rect, string)>();
+        foreach (System.Text.RegularExpressions.Match m in re.Matches(raw))
+        {
+            var v = Enumerable.Range(1, 4).Select(i => double.TryParse(m.Groups[i].Value, System.Globalization.NumberStyles.Float, inv, out var d) ? d : double.NaN).ToArray();
+            var text = m.Groups[5].Value.Trim();
+            if (v.Any(double.IsNaN) || text.Length == 0) continue;
+            var r = new System.Windows.Rect(Math.Min(v[0], v[2]), Math.Min(v[1], v[3]), Math.Abs(v[2] - v[0]), Math.Abs(v[3] - v[1]));
+            if (r.Width >= 4 && r.Height >= 4) list.Add((r, text));
+        }
+        return (list.Take(60).ToList(), re.Replace(raw, ""));
+    }
+
+    /// Pour chaque zone de la capture : fond sombre ? (pour choisir une encre lisible)
+    private static List<bool> Darkness(byte[] jpeg, List<System.Windows.Rect> rects)
+    {
+        var result = new List<bool>();
+        try
+        {
+            using var ms = new System.IO.MemoryStream(jpeg);
+            using var bmp = new System.Drawing.Bitmap(ms);
+            foreach (var r in rects)
+            {
+                double sum = 0, count = 0;
+                for (int i = 0; i < 6; i++)
+                    for (int j = 0; j < 6; j++)
+                    {
+                        int x = (int)(r.Left + r.Width * (i + 0.5) / 6), y = (int)(r.Top + r.Height * (j + 0.5) / 6);
+                        if (x < 0 || y < 0 || x >= bmp.Width || y >= bmp.Height) continue;
+                        var c = bmp.GetPixel(x, y);
+                        sum += (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255;
+                        count++;
+                    }
+                result.Add(count > 0 && sum / count < 0.45);
+            }
+        }
+        catch (Exception e) { Log.Error("Lecture de la capture (encre)", e); }
+        return result;
+    }
+
+    public static string SystemPrompt(string custom, bool humanize, bool typing, bool boxes = false, bool notes = false)
     {
         var s = "You see a screenshot of the user's screen. Answer their question about it.\n"
             + "Output ONLY the answer itself, ready to use as is: no preamble, no explanation, no Markdown, no quotes, "
@@ -219,6 +275,16 @@ internal sealed class SilentQuestion
                 + "highlight: <box>x1,y1,x2,y2</box>, the tight bounding box of that element (for an option: its whole label), "
                 + "in screenshot pixels, origin at the top left. Several correct options: one box each. "
                 + "If the answer is not shown on screen, add no box.";
+        if (notes)
+            s += "\n\nThe answers will be written directly on the user's screen, over what you see, as if by hand. "
+                + "Find every place that needs an answer (each empty cell of a table, each blank, each field, each question "
+                + "without its answer) and output one tag per place: <write>x1,y1,x2,y2|answer</write>, where x1,y1,x2,y2 is "
+                + "the empty area where the answer must appear (the empty cell itself, the blank, or the free space right "
+                + "next to the question), in screenshot pixels, origin at the top left. Keep each answer as short as it can "
+                + "be (it must fit in its area). Fill every place you can, in reading order. "
+                + "If the screen asks for a long text (a script, code, a paragraph, an essay), output it entirely in ONE tag "
+                + "whose area is the free space where it should be written (it will grow downwards as needed), keeping its "
+                + "line breaks and indentation. Never cut or summarize it. Output only these tags.";
         var c = custom.Trim();
         if (c.Length > 0) s += "\n\nUser's custom instructions:\n" + c;
         return s;
@@ -254,6 +320,32 @@ internal sealed class SilentQuestion
                 ShowHighlights(boxes);
                 Expire(LifetimeMs);
                 break;
+            case SilentDelivery.Annotate:
+                var found = pendingNotes;
+                pendingNotes = new();
+                if (found.Count == 0) { delivery = SilentDelivery.Hover; Deliver(); return; }
+                SetPhase(Phase.Highlighted);
+                ShowNotes(found);
+                Expire(NotesLifetimeMs);
+                break;
+        }
+    }
+
+    /// Écrit les réponses sur l'écran, une à une, lettre par lettre (≈ 3 s au total quel que soit leur nombre).
+    private void ShowNotes(List<(Native.RECT Rect, string Text, bool Dark)> found)
+    {
+        RemoveHighlights();
+        int total = Math.Max(1, found.Sum(n => n.Text.Length));
+        double perChar = Math.Min(45, 3000.0 / total);
+        // Mode discret : un cran plus pâle.
+        int strength = Math.Max(0, Prefs.SilentNoteStrength - (Prefs.Discreet ? 1 : 0));
+        double delay = 0;
+        foreach (var n in found)
+        {
+            var w = new NoteWindow(n.Text, n.Dark, strength, Prefs.SilentNoteHandwritten);
+            w.ShowAt(n.Rect, (int)delay, perChar);
+            notes.Add(w);
+            delay += n.Text.Length * perChar + 80;
         }
     }
 
@@ -272,6 +364,8 @@ internal sealed class SilentQuestion
     {
         foreach (var w in highlights) w.FadeOut();
         highlights.Clear();
+        foreach (var w in notes) w.FadeOut();
+        notes.Clear();
     }
 
     private void CopyAndClose()
@@ -588,37 +682,156 @@ internal sealed class SilentDotWindow : FloatingWindow
     }
 }
 
-/// Surbrillance très légère posée sur un élément de l'écran, comme un coup de surligneur à peine visible.
-/// Traversante pour la souris et absente des captures d'écran.
+/// Indicateur très léger posé sur la bonne réponse : voile à peine teinté, trait fin dessous ou point minuscule
+/// à gauche (encore plus pâle en mode discret). Traversant pour la souris et absent des captures d'écran.
 internal sealed class HighlightWindow : FloatingWindow
 {
+    private readonly int style = Prefs.SilentHighlightStyle;
+
     public HighlightWindow()
     {
-        var tint = Color.FromRgb(0xFF, 0xD6, 0x33);
-        Content = new Border
+        bool discreet = Prefs.Discreet;
+        Color Tint(double a) => Color.FromArgb((byte)Math.Round(a * 255), 0xFF, 0xCC, 0x26);
+        Content = style switch
         {
-            CornerRadius = new CornerRadius(5),
-            Background = new SolidColorBrush(Color.FromArgb((byte)(Theme.Dark ? 0x22 : 0x2E), tint.R, tint.G, tint.B)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x52, tint.R, tint.G, tint.B)),
-            BorderThickness = new Thickness(1),
+            1 => new Border { CornerRadius = new CornerRadius(1), Background = new SolidColorBrush(Tint(discreet ? 0.4 : 0.6)) },
+            2 => new Border { CornerRadius = new CornerRadius(100), Background = new SolidColorBrush(Tint(discreet ? 0.45 : 0.7)) },
+            _ => new Border { CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(Tint(discreet ? 0.06 : 0.1)) },
         };
     }
 
-    /// `r` en pixels physiques.
+    /// `r` : zone de la bonne réponse, en pixels physiques. Chaque indicateur n'occupe que sa place.
     public void ShowAt(Native.RECT r)
     {
         Opacity = 0;
         EnsureShown();
         double s = Scale;
-        Width = Math.Max(4, r.Width / s);
-        Height = Math.Max(4, r.Height / s);
+        int x = r.Left, y = r.Top, w = r.Width, h = r.Height;
+        switch (style)
+        {
+            case 1: x += (int)(2 * s); w = Math.Max(4, w - (int)(4 * s)); y = r.Bottom - (int)(2 * s); h = (int)Math.Ceiling(2 * s); break;
+            case 2: w = h = (int)Math.Ceiling(5 * s); x = r.Left - (int)(8 * s); y = (r.Top + r.Bottom) / 2 - h / 2; break;
+        }
+        Width = Math.Max(1, w / s);
+        Height = Math.Max(1, h / s);
         UpdateLayout();
-        MoveTo(r.Left, r.Top);
+        MoveTo(x, y);
         BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(300)));
     }
 
     public async void FadeOut()
     {
+        BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(250)));
+        await Task.Delay(260);
+        Close();
+    }
+}
+
+/// Réponse écrite sur l'écran, lettre par lettre, comme à la main. Encre bleue sur fond clair, bleu pâle sur fond
+/// sombre ; plus ou moins appuyée selon l'intensité. Traversante pour la souris et absente des captures d'écran.
+internal sealed class NoteWindow : FloatingWindow
+{
+    private readonly string text;
+    private readonly TextBlock label;
+    private readonly TextBlock ghost;
+    private readonly bool long_;
+    private int generation;
+
+    /// Texte long ou sur plusieurs lignes : affiché en entier, la zone s'agrandit vers le bas.
+    public static bool IsLong(string t) => t.Contains('\n') || t.Length > 90;
+    /// Code (lignes indentées, accolades…) : police à chasse fixe pour garder l'indentation.
+    public static bool IsCode(string t)
+    {
+        var lines = t.Replace("\r\n", "\n").Split('\n');
+        return lines.Length > 1 && (lines.Any(l => l.StartsWith("  ") || l.StartsWith('\t')) || t.Contains('{') || t.Contains(";\n"));
+    }
+
+    public NoteWindow(string text, bool darkBackground, int strength, bool handwritten)
+    {
+        this.text = text.Replace("\r\n", "\n");
+        long_ = IsLong(this.text);
+        bool code = IsCode(this.text);
+        double a = new[] { 0.38, 0.62, 0.88 }[Math.Clamp(strength, 0, 2)];
+        var ink = darkBackground ? Color.FromRgb(0x9E, 0xC7, 0xFF) : Color.FromRgb(0x14, 0x45, 0xC7);
+        label = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Color.FromArgb((byte)(a * 255), ink.R, ink.G, ink.B)),
+            FontFamily = new FontFamily(code ? "Cascadia Mono, Consolas" : handwritten ? "Ink Free, Segoe Print, Segoe UI" : "Segoe UI"),
+            FontWeight = handwritten && !code ? FontWeights.SemiBold : FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = long_ ? VerticalAlignment.Top : VerticalAlignment.Center,
+        };
+        if (long_)
+        {
+            // Texte entier mis en page dès le départ (invisible), révélé lettre par lettre par-dessus :
+            // la zone a tout de suite sa taille définitive.
+            ghost = new TextBlock
+            {
+                Text = this.text, Foreground = Brushes.Transparent, FontFamily = label.FontFamily, FontWeight = label.FontWeight,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            var grid = new Grid();
+            grid.Children.Add(ghost);
+            grid.Children.Add(label);
+            Content = new Border { Padding = new Thickness(3, 0, 0, 0), Child = grid };
+        }
+        else
+        {
+            ghost = new TextBlock();
+            // Réponse trop longue pour sa case : réduite plutôt que de déborder sur la voisine.
+            var box = new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, Child = label };
+            Content = new Border { Padding = new Thickness(3, 0, 0, 0), Child = box };
+        }
+    }
+
+    /// `r` : la case, en pixels physiques ; l'écriture commence après `delayMs`.
+    public async void ShowAt(Native.RECT r, int delayMs, double perCharMs)
+    {
+        EnsureShown();
+        double s = Scale;
+        double w = Math.Max(30, r.Width / s), h = Math.Max(14, r.Height / s);
+        if (long_)
+        {
+            // Texte long (script, paragraphe) : largeur confortable, hauteur selon le texte, sans sortir de l'écran.
+            w = Math.Max(w, 460);
+            label.FontSize = ghost.FontSize = IsCode(text) ? 12.5 : 13.5;
+            ghost.Width = w - 3;
+            ghost.Measure(new Size(w - 3, double.PositiveInfinity));
+            h = Math.Ceiling(ghost.DesiredSize.Height) + 2;
+            var (_, work, _) = Native.MonitorAt(r.Left, r.Top);
+            h = Math.Min(h, work.Height / s);
+            Width = w;
+            Height = h;
+            UpdateLayout();
+            int x = Math.Min(r.Left, Math.Max(work.Left, work.Right - (int)(w * s)));
+            int y = Math.Min(r.Top, Math.Max(work.Top, work.Bottom - (int)(h * s)));
+            MoveTo(x, y);
+        }
+        else
+        {
+            Width = w;
+            Height = h;
+            label.FontSize = Math.Clamp(h * 0.62, 10, 24);
+            label.MaxWidth = w * 2;
+            UpdateLayout();
+            MoveTo(r.Left, r.Top);
+        }
+        int gen = ++generation;
+        await Task.Delay(delayMs);
+        // Minuteries Windows ≈ 16 ms : pour un long texte, plusieurs lettres à chaque pas (≈ 3 s au total).
+        int step = Math.Max(1, (int)Math.Ceiling(16 / Math.Max(perCharMs, 0.1)));
+        for (int i = step; ; i += step)
+        {
+            if (gen != generation) return;
+            label.Text = text[..Math.Min(i, text.Length)];
+            if (i >= text.Length) break;
+            await Task.Delay(TimeSpan.FromMilliseconds(perCharMs * step));
+        }
+    }
+
+    public async void FadeOut()
+    {
+        generation++;
         BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(250)));
         await Task.Delay(260);
         Close();

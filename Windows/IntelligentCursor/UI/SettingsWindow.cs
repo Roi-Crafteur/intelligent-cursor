@@ -146,14 +146,38 @@ internal sealed class SettingsWindow : Window
             ((int)Prefs.SilentTypingSpeed).ToString());
         speedSeg.Changed += v => Prefs.Set(PrefKey.SilentTypingSpeed, int.TryParse(v, out var n) ? n : 1);
         var speedRow = Form.Row(Theme.Text("Vitesse de frappe", 13), speedSeg);
+        string[] styleDetails =
+        [
+            "Un voile à peine teinté sur la bonne réponse, sans contour.",
+            "Un trait très fin sous la bonne réponse.",
+            "Un point minuscule juste à gauche de la bonne réponse.",
+        ];
+        var styleNote = Theme.Text(styleDetails[Prefs.SilentHighlightStyle] + " Plus pâle encore en mode discret.", 11.5, brush: Theme.SecondaryBrush, wrap: true);
+        var styleSeg = new Segmented([("0", "Voile"), ("1", "Soulignement"), ("2", "Point")], Prefs.SilentHighlightStyle.ToString());
+        styleSeg.Changed += v =>
+        {
+            Prefs.Set(PrefKey.SilentHighlightStyle, int.TryParse(v, out var n) ? n : 0);
+            styleNote.Text = styleDetails[Prefs.SilentHighlightStyle] + " Plus pâle encore en mode discret.";
+        };
+        var styleRow = Theme.Column(4, Form.Row(Theme.Text("Indicateur", 13), styleSeg), styleNote);
+        var fontSeg = new Segmented([("0", "Manuscrite"), ("1", "Normale")], Prefs.SilentNoteHandwritten ? "0" : "1");
+        fontSeg.Changed += v => Prefs.Set(PrefKey.SilentNoteFont, v == "0" ? 0 : 1);
+        var strengthSeg = new Segmented([("0", "Pâle"), ("1", "Normale"), ("2", "Forte")], Prefs.SilentNoteStrength.ToString());
+        strengthSeg.Changed += v => Prefs.Set(PrefKey.SilentNoteStrength, int.TryParse(v, out var n) ? n : 1);
+        var notesRow = Theme.Column(8,
+            Form.Row(Theme.Text("Écriture", 13), fontSeg),
+            Form.Row(Theme.Text("Intensité", 13), strengthSeg),
+            Theme.Text("L'encre s'adapte au fond (bleu foncé sur fond clair, bleu pâle sur fond sombre). Un cran plus pâle en mode discret. Pour bien placer les réponses, préfère Sonnet ou Opus.", 11.5, brush: Theme.SecondaryBrush, wrap: true));
         void SyncDelivery()
         {
             var d = Prefs.SilentDelivery;
             deliveryNote.Text = d.Detail();
             deliveryNote.Foreground = d == SilentDelivery.Agent ? Theme.Frozen(Theme.Orange) : Theme.SecondaryBrush;
             speedRow.Visibility = d == SilentDelivery.TypeOnClick ? Visibility.Visible : Visibility.Collapsed;
+            styleRow.Visibility = d == SilentDelivery.Highlight ? Visibility.Visible : Visibility.Collapsed;
+            notesRow.Visibility = d == SilentDelivery.Annotate ? Visibility.Visible : Visibility.Collapsed;
         }
-        SilentDelivery[] deliveryOrder = [SilentDelivery.Hover, SilentDelivery.Highlight, SilentDelivery.TypeOnClick, SilentDelivery.Copy, SilentDelivery.Agent];
+        SilentDelivery[] deliveryOrder = [SilentDelivery.Hover, SilentDelivery.Highlight, SilentDelivery.Annotate, SilentDelivery.TypeOnClick, SilentDelivery.Copy, SilentDelivery.Agent];
         var deliverySeg = new Segmented(deliveryOrder.Select(d => (((int)d).ToString(), d.Label())),
             ((int)Prefs.SilentDelivery).ToString());
         deliverySeg.Changed += v => { Prefs.Set(PrefKey.SilentDelivery, int.TryParse(v, out var n) ? n : 0); SyncDelivery(); };
@@ -163,6 +187,8 @@ internal sealed class SettingsWindow : Window
                 Theme.Text(Command.SilentAsk.ShortcutLabel() ?? "Aucun (Réglages › Commandes)", 13, brush: Theme.SecondaryBrush)),
             Theme.Column(4, Theme.Text("Question envoyée", 13), Form.Placeholder(silentQuestion, Prefs.SilentDefaultQuestion)),
             Theme.Column(6, Form.Row(Theme.Text("La réponse", 13), deliverySeg), deliveryNote),
+            styleRow,
+            notesRow,
             speedRow);
         silentOptions.Margin = new Thickness(36, 0, 0, 0);
         void SyncSilent(bool on) => silentOptions.Visibility = on ? Visibility.Visible : Visibility.Collapsed;

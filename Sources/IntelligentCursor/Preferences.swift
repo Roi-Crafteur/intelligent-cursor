@@ -36,18 +36,22 @@ enum PrefKey {
     static let silentQuestion = "silentQuestion"
     static let silentDelivery = "silentDelivery"
     static let silentTypingSpeed = "silentTypingSpeed"
+    static let silentHighlightStyle = "silentHighlightStyle"
+    static let silentNoteFont = "silentNoteFont"
+    static let silentNoteStrength = "silentNoteStrength"
 }
 
 /// Question silencieuse : ce qui arrive à la réponse (aucune bulle ne s'ouvre).
 enum SilentDelivery: Int, CaseIterable, Identifiable {
-    case hover = 0, typeOnClick = 1, copy = 2, agent = 3, highlight = 4
+    case hover = 0, typeOnClick = 1, copy = 2, agent = 3, highlight = 4, annotate = 5
     var id: Int { rawValue }
     /// Ordre d'affichage dans les réglages.
-    static var allCases: [SilentDelivery] { [.hover, .highlight, .typeOnClick, .copy, .agent] }
+    static var allCases: [SilentDelivery] { [.hover, .highlight, .annotate, .typeOnClick, .copy, .agent] }
     var label: String {
         switch self {
         case .hover: return "Survol"
         case .highlight: return "Surbrillance"
+        case .annotate: return "Écrire à l'écran"
         case .typeOnClick: return "Écrire au clic"
         case .copy: return "Copier"
         case .agent: return "Agent auto"
@@ -56,6 +60,7 @@ enum SilentDelivery: Int, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .hover: return "Un petit point apparaît près du curseur. Passe la souris dessus pour lire la réponse ; clique dessus pour la copier."
+        case .annotate: return "Les réponses s'écrivent directement sur ton écran, lettre par lettre, à leur place : dans chaque case vide d'un tableau, chaque blanc, à côté de chaque question. Rien n'est tapé dans la page ; invisible des captures et partages d'écran. Échap efface tout (sinon au bout de 10 min)."
         case .highlight: return "La bonne réponse est très légèrement surlignée à l'écran (option, case, mot…). Le surlignage s'efface au premier clic, avec Échap ou au bout de 3 min. Si la réponse n'apparaît pas à l'écran, c'est le point au survol qui prend le relais."
         case .typeOnClick: return "Quand la réponse est prête, clique dans un champ : elle s'y écrit toute seule, lettre par lettre, à la vitesse d'une personne. Échap arrête la frappe."
         case .copy: return "La réponse est copiée dans le presse-papiers, sans rien afficher d'autre qu'un point qui s'éteint."
@@ -74,6 +79,26 @@ enum RateUnit: Int, CaseIterable, Identifiable {
         case .second: return n > 1 ? "secondes" : "seconde"
         case .minute: return n > 1 ? "minutes" : "minute"
         case .hour: return n > 1 ? "heures" : "heure"
+        }
+    }
+}
+
+/// Indicateur de la surbrillance (question silencieuse).
+enum HighlightStyle: Int, CaseIterable, Identifiable {
+    case veil = 0, underline, dot
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .veil: return "Voile"
+        case .underline: return "Soulignement"
+        case .dot: return "Point"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .veil: return "Un voile à peine teinté sur la bonne réponse, sans contour."
+        case .underline: return "Un trait très fin sous la bonne réponse."
+        case .dot: return "Un point minuscule juste à gauche de la bonne réponse."
         }
     }
 }
@@ -180,6 +205,9 @@ enum Prefs {
             PrefKey.silentQuestion: "",
             PrefKey.silentDelivery: SilentDelivery.hover.rawValue,
             PrefKey.silentTypingSpeed: TypingSpeed.normal.rawValue,
+            PrefKey.silentHighlightStyle: HighlightStyle.veil.rawValue,
+            PrefKey.silentNoteFont: 0,
+            PrefKey.silentNoteStrength: 1,
         ])
     }
 
@@ -235,6 +263,12 @@ enum Prefs {
         return q.isEmpty ? silentDefaultQuestion : q
     }
     static var silentDelivery: SilentDelivery { SilentDelivery(rawValue: d.integer(forKey: PrefKey.silentDelivery)) ?? .hover }
+    /// Écrire à l'écran : 0 manuscrite, 1 normale ; intensité 0 pâle, 1 normale, 2 forte.
+    static var silentNoteHandwritten: Bool { d.integer(forKey: PrefKey.silentNoteFont) == 0 }
+    static var silentNoteStrength: Int { max(0, min(d.integer(forKey: PrefKey.silentNoteStrength), 2)) }
+    static var silentHighlightStyle: HighlightStyle {
+        HighlightStyle(rawValue: d.integer(forKey: PrefKey.silentHighlightStyle)) ?? .veil
+    }
     static var silentTypingSpeed: TypingSpeed { TypingSpeed(rawValue: d.integer(forKey: PrefKey.silentTypingSpeed)) ?? .normal }
     /// Limite d'appels à l'API par minute (désactivée par défaut).
     static var rateLimitEnabled: Bool { d.bool(forKey: PrefKey.rateLimitEnabled) }
